@@ -57,7 +57,7 @@ def test_default_is_independent_and_value_validated():
     assert load_config(V10).bandwidth_sharing == "independent"
     assert load_config(V11).bandwidth_sharing == "proportional"
     with pytest.raises(ValueError):
-        LinConfig(bandwidth_sharing="equal")
+        LinConfig(bandwidth_sharing="bogus")
 
 
 def test_v1_1_config_differs_from_v1_0_only_in_bandwidth_sharing():

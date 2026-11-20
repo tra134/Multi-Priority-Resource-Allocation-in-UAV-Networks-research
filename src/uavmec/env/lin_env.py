@@ -9,7 +9,7 @@ from uavmec.env import energy
 from uavmec.env.channel import channel_gain
 from uavmec.env.local import local_latency
 from uavmec.env.noma import noma_links
-from uavmec.env.s3_variants import S3Variant, as_variant, s3_offload_links
+from uavmec.env.s3_variants import S3Variant, allocate_bandwidth, as_variant, s3_offload_links
 from uavmec.env.tasks import sample_tasks
 from uavmec.env.types import SensorAction, TaskOutcome
 
@@ -187,6 +187,11 @@ class LinMECEnv:
                     bw = proportional_bandwidth(
                         uav_idx, sub_idx, np.array([actions[n].bw_frac for n in off]),
                         cfg.subcarrier_bw_hz,
+                    )
+                elif cfg.bandwidth_sharing in ("equal", "sequential"):  # audit tests T-6/T-11 (Section 14)
+                    bw = allocate_bandwidth(
+                        "eq" if cfg.bandwidth_sharing == "equal" else "seq", np.array(off), uav_idx, sub_idx,
+                        np.array([actions[n].bw_frac for n in off]), cfg.subcarrier_bw_hz,
                     )
                 else:  # v1.0: independent fractions, B_n = f_n B (unchanged)
                     bw = np.array([actions[n].bw_frac * cfg.subcarrier_bw_hz for n in off])

@@ -9,7 +9,9 @@ from pathlib import Path
 import yaml
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
-BANDWIDTH_SHARING = ("independent", "proportional")  # "proportional" = A-42 (lin-env-v1.1)
+# "proportional" = A-42 (lin-env-v1.1). "equal" and "sequential" = the S-3 rules N1-eq and N1-seq, audit tests
+# only (docs/lin2025_spec.md Section 14, T-6/T-11); never a default, not adopted assumptions.
+BANDWIDTH_SHARING = ("independent", "proportional", "equal", "sequential")
 
 
 @dataclass(frozen=True)
@@ -46,6 +48,7 @@ class LinConfig:
     reward_success: float = 3.0
     reward_fail: float = -1.0
     # "independent": B_n = f_n B (lin-env-v1.0). "proportional": A-42 (lin-env-v1.1), see lin_env.py.
+    # "equal"/"sequential": S-3 N1-eq / N1-seq for the audit tests T-6 and T-11 (Section 14).
     bandwidth_sharing: str = "independent"
     # A-44 (lin-env-v1.2): uniform extra loss (dB) on every sensor-UAV link. 0.0 = v1.0, bit-identical.
     extra_link_loss_db: float = 0.0
