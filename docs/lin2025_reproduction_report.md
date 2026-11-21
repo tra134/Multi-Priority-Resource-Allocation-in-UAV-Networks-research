@@ -1,12 +1,14 @@
 # Reproduction report: Lin et al. 2025 (IET Communications, DOI 10.1049/cmu2.70063)
 
-Status 2026-11-18. Every number below is copied from `docs/findings.md` (F-1 to F-8), which names the artifact behind it. This report adds no new number. Decisions are the HUMAN's and are dated.
+Status 2026-11-18, updated 2026-11-21. Every number below is copied from `docs/findings.md` (F-1 to F-14), which names the artifact behind it. This report adds no new number. Decisions are the HUMAN's and are dated.
 
 ## 1. Summary
 
 We rebuilt the system model of Lin et al. 2025 (multi-UAV MEC, NOMA uplink with SIC, MADDPG/MAPPO with POS/FOS offloading) from the paper alone (no public code), calibrated the values the paper leaves out with a non-learning baseline only, trained 75 runs (Table 2: 30; Fig. 5 N-sweep: 45) and evaluated them once on test seeds.
 
 **The reproduction is not achieved: all four pre-registered gate items fail** (spec Section 7; F-2). Local_Computing matches the paper (62.7% vs 61.25% success, 18.72 vs 18.76 ms), but every learned method saturates near 99% success with about 1-2 ms latency, far above the paper's 34.6-85.6%. In our environment the methods are equivalent within about 1 pp (F-7), and the trained policies are "offload everything at near-full power to some UAV" (F-8): offloading is too easy (P-003). The paper does not give enough information to locate the cause with certainty (S-2 audit, F-6); the most plausible lever (bandwidth shared on a carrier) has no stated allocation rule, and the results are very sensitive to that rule (F-3). We therefore report a negative result and keep the environment unchanged (v1.0; P3/v1.1 not approved).
+
+**Conclusion after the audit (2026-11-21, HUMAN agreed): the non-learning part of the environment is reproduced; the paper's learned numbers are not reachable.** Local_Computing and the Table 4 slot match (F-2, F-12); no tested reading of the paper that is consistent with Table 4 gives non-learning policies Lin's load or SIC behaviour (T-6, T-9; F-13); a random policy is above Lin's FOS_MADDPG_NOMA (F-14).
 
 ## 2. What was built and how it was checked
 
@@ -38,6 +40,9 @@ Gate (spec Section 7): item 1 (ranking) FAIL, item 2 (SIC helps) FAIL, item 3 (F
 3. **Methods cannot be separated (F-7).** 4 of 5 ranking/SIC pairs are equivalent within 1 pp; the fifth misses by 0.01 pp because of training-seed spread. The gate's ranking and SIC items test differences that do not exist in this environment.
 4. **Where the paper is under-specified (S-2 audit, `docs/lin2025_audit.md`).** The v1.0 code gives every co-channel sensor a full carrier; five passages of the paper treat bandwidth as a shared "available" resource (less literal in v1.0). Other readings (A-2 noise, A-3 bandwidth per carrier, negligible UAV computation) are the most literal ones; A-1 (channel gain) and A-8 (Eq. 5) are ties. Lin's cited parameter sources [7], [18], [19] contain none of Lin's Table 1 values; [7] states a per-UAV budget (fractions sum to at most 1) but no allocation rule, and [18] is off-topic (F-6).
 5. **Sensitivity (F-3, validation seeds, non-learning policies).** For the full-power heuristic at N = 8 / 12: shared bandwidth with proportional or equal split -1.6 / -4.5 pp; sequential depletion -21 / -39 pp (depends on an arbitrary sensor order); total-bandwidth split (A-3) -8 / -12 pp; literal Eq. 5 -1.2 / -2.3 pp; channel/noise readings no clear change; UAV computing time (contradicts the paper, bound only) -91 / -95 pp. The size of the effect depends on rules the paper does not state.
+
+6. **Audit tests (F-13).** Only two configurations fit Table 4 (250 MHz per carrier, independent or proportional sharing, extra loss 5.0-8.75 dB); the 62.5 MHz reading fits at no loss. No fitting configuration shows Lin's drop with N or SIC gain for non-learning policies (largest SIC gain 2.4 pp, drop 9.2 pp).
+7. **Power control and Table 4 (F-14).** Learned MADDPG agents share a carrier in about 25% of offloads yet keep full power, although a lower power would roughly double their own rate in about a quarter of those cases; they lose nothing because their tasks succeed anyway. SIC is worth up to 13.8 pp for a random policy but about 0 for the learned ones, so the missing SIC effect belongs to the saturated regime. Four observations on Lin's Table 4 and Table 2 point to policies that are far from optimal in the paper too: (a) two sensors alone on a carrier use 99.9% and 31.1% power, and MU4 loses a factor 1.7-2.3 in rate; (b) the co-channel pairs use almost equal powers (36.2/35.7%, 51.0/49.0%), close to their best responses only under the reading without extra loss; (c) MU5 reaches 1.65-2.21 times less rate than its best response under v1.2; (d) Lin's FOS_MADDPG_NOMA (60.88%) is below a uniform random policy in our environment (81.26% on v1.0, 62.76% on v1.2). These describe one slot of Table 4 and cannot prove that Lin's agents were under-trained.
 
 ## 5. Threats to validity
 

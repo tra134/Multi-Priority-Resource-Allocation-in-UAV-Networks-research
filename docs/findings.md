@@ -204,3 +204,33 @@ Results:
 What these tests do NOT show: they do not select a bandwidth reading, sharing rule or L (T-6 is non-discriminating between the two remaining cells), they do not show that the paper's environment is any of the tested ones, and nothing here is calibration; no assumption, default or config changed. The C/D test has low power (8 points). Lin's learned numbers were used only as the thresholds of T-7/T-9 (HUMAN 2026-11-20).
 
 Reading (plain): every configuration that matches Table 4 uses 250 MHz per carrier, and none of them gives Lin's load or SIC behaviour to non-learning policies, so neither the shared-bandwidth rule nor the extra link loss explains Lin's learned numbers. A-44 at 7 dB fails the necessary oracle check at N = 2 (0.974 < 0.98), while v1.0 passes.
+
+## F-14 | 2026-11-21 | T-15: power control under carrier sharing (stored agents, best responses, Table 4, random policy)
+
+Source: `results/audit_t15_2026-11-21/` from clean commit f45e860 (git_dirty false), registration 06d7832 (spec Section 14, T-15), validation seeds 2000-2099, N = 8 unless stated, no training, no LLM. sha256 (first 16 hex): t15_a_by_method.csv a727d71d842a472f; t15_a_runs.csv 9c8d31257414d087; t15_a_events.csv 2fc1867efe033ffa; t15_b_geometry.csv 679693ef0dffe7db; t15_c_table4.csv 7191626ef33e830b; t15_d_random.csv fc997452ef466374. Stop rule (recomputed group rate = env rate) passed for every event. Parts B-D had been seen in exploratory form before registration (disclosed in the spec); Part A is new.
+
+**Part A (stored actors, 20 unique N = 8 checkpoints, greedy, own training environment).** Fraction of offloaded sensor-slots on a shared (UAV, subcarrier) group, per method pooled over runs: FOS_MADDPG_NOMA 0.348, FOS_MADDPG_noSIC 0.199, POS_MADDPG_NOMA 0.233, POS_MAPPO_NOMA 0.245 (v1.0); pilot v1.1: POS_MADDPG 0.25, POS_MAPPO 0.0. Per run the fraction ranges from 0.0 to 0.50 and equals `s5_policy_diagnostics_2026-11-18/per_run.csv` (`shared_group_frac`) run by run.
+
+| Method (sharing rule) | mean p alone | mean p shared | shared - alone [95% CI] | BR < 0.85 | median R(BR)/R | within 0.05 of BR | order inversions | Reading (registered rule) |
+|---|---|---|---|---|---|---|---|---|
+| FOS_MADDPG_NOMA (indep.) | 1.000 | 1.000 | -0.000 [-0.000, 0.000] | 0.279 | 2.22 | 0.55 | 0.003 | no evidence of lowering |
+| FOS_MADDPG_noSIC (indep.) | 1.000 | 1.000 | -0.000 | 0.0 | 1.00 | 1.00 | 0.0 | no evidence of lowering |
+| POS_MADDPG_NOMA (indep.) | 0.988 | 0.994 | +0.006 [0.004, 0.007] | 0.271 | 1.99 | 0.54 | 0.017 | no evidence of lowering |
+| POS_MADDPG_NOMA (prop., pilot) | 0.992 | 0.877 | -0.115 [-0.123, -0.106] | 0.439 | 1.38 | 0.25 | 0.288 | lowers power when sharing |
+| POS_MAPPO_NOMA (indep.) | 0.895 | 0.706 | -0.188 [-0.194, -0.182] | 0.643 | 1.43 | 0.067 | 0.486 | lowers power when sharing |
+| POS_MAPPO_NOMA (prop., pilot) | 0.920 | - | - | - | - | - | - | too few shared events (0) |
+
+**Part B (best response on the environment's geometry, partner at full power, 56 000 ordered pairs per row).** v1.0: BR < 0.85 in 32.4% of pairs, median BR 0.94, median R(BR)/R(p = 1) 2.52 (mean 2.20). v1.2: 31.8%, 0.94, 1.415 (mean 1.415). Identical for bandwidth fraction 1.0 and 0.45, because the noise power does not scale with bandwidth (A-2) and every rate is far above R_0.
+
+**Part C (Table 4 sensors, own BR with the others fixed).** The alone sensors: MU0 (99.9% power) is at its BR (1.00); MU4 (31.1%) has BR 1.00 and leaves a factor 1.73 (L = 0) to 2.33 (L = 7) of its rate. Co-channel pairs (MU3/MU5 on carrier 2, MU6/MU7 on carrier 1, powers 36.2/35.7% and 51.0/49.0%): at L = 0 some are at or near their BR (MU7 ratio 1.000 under R1, 1.06 under R2; MU3 1.13 under R1; MU5 1.08 under R2), others are not (MU6 2.83 / 2.39); at L = 7 dB every BR is 1.00 and the ratios are 1.04-2.25 (MU5 1.65 under R2, 2.21 under R1).
+
+**Part D (RandomPolicy, SIC - noSIC, pp).** v1.0 FOS: 1.45 (N = 2), 9.74 (N = 8; 0.8126 vs 0.7153), 13.78 (N = 12); v1.0 POS: 0.75, 4.56, 6.73; v1.2 FOS: 0.70, 5.71 (0.6276 vs 0.5705), 8.14; v1.2 POS: 0.25, 2.51, 4.01.
+
+Reading (plain):
+1. **Correction of F-11.** F-11 said the shared-carrier fraction "was already low on v1.0 (0.013-0.029)". Those two values are the seed-0 runs only; over 5 seeds learned policies share a carrier in 0-50% of offloaded sensor-slots (about 25% on average). Sharing is not rare. The hypothesis "agents keep full power because sharing is too rare to learn from" (P-028, external review) is therefore not supported.
+2. MADDPG agents share often and still keep full power, although their best response is lower in about 27-28% of shared cases and would roughly double their rate (median factor 2.0-2.2). They lose nothing on the reward, because their tasks succeed anyway (success about 99%, F-2): rates are far above what the deadlines need. MAPPO and the v1.1 MADDPG pilot do lower power when sharing (order inversions in 29-49% of shared groups), but not to the best response (7-25% within 0.05).
+3. SIC can matter in this environment: for a random policy it is worth up to 13.8 pp (v1.0 FOS, N = 12); for the learned policies it is worth about 0 (F-2, F-7). The missing SIC effect of the learned methods is a property of the saturated regime, not of the SIC model.
+4. Table 4: one alone sensor (MU4) uses 31% power and loses a factor 1.7-2.3 in rate; the co-channel pairs are near their best responses only under some readings (L = 0) and not under v1.2 (L = 7 dB). Whether Lin's policy exploits the decoding order cannot be decided from one slot.
+5. Lin's FOS_MADDPG_NOMA (60.88%) is below a uniform random policy in v1.0 (81.26%) and v1.2 (62.76%) at N = 8.
+
+What T-15 does NOT show: anything about Lin's agents beyond the one Table 4 slot; best responses maximise a sensor's own rate, not success or the team reward; no assumption changed.
