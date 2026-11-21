@@ -1,7 +1,7 @@
-"""Audit tests T-6, T-7, T-9, T-11, T-A1, T-A2, T-A8 (docs/lin2025_spec.md Section 14).
+"""Audit tests T-6, T-7, T-9, T-11, T-A1, T-A2, T-A8, T-12, T-13 (docs/lin2025_spec.md Section 14).
 
 Usage: python scripts/audit_tests.py <test> --out <NEW folder> [options]
-  tests: t6 t7 t9 t11 ta1 ta2 ta8
+  tests: t6 t7 t9 t11 ta1 ta2 ta8 t12 t13 (t12, t13: addendum 2026-11-21)
 Non-learning policies, fresh or stored actors only (no training), no LLM. Validation seeds only
 (seeds >= 5000 are refused). Writes a NEW folder (refuses an existing one) with a manifest.
 t7 and t9 read the T-6 output (--t6-dir). Consistency checks only, never calibration (Section 14).
@@ -22,7 +22,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-TESTS = ("t6", "t7", "t9", "t11", "ta1", "ta2", "ta8")
+TESTS = ("t6", "t7", "t9", "t11", "ta1", "ta2", "ta8", "t12", "t13")
 TEST_SEED_MIN = 5000
 V10, V12 = ROOT / "configs" / "lin2025.yaml", ROOT / "configs" / "lin2025_v1_2.yaml"
 N_LIST = [2, 4, 6, 8, 10, 12]
@@ -277,6 +277,7 @@ def run_t9(args, out: Path, seeds) -> dict:
                           "n_sic_ok": int(g["sic_ok"].dropna().sum()) if p != "oracle" else None}
                       for p, g in sd.groupby("policy")},
         "note": "consistency check only; never an objective (Section 14, R2)",
+        "p_sic": audit.t9_sic_prediction(sd),  # addendum 2026-11-21
     }
     (out / "t9_summary.json").write_text(json.dumps(summary, indent=2))
     print(json.dumps(summary))
@@ -510,7 +511,62 @@ def run_ta8(args, out: Path, seeds) -> dict:
     return {"n_unique_checkpoints": len(uniq), "n_duplicates": len(dups)}
 
 
-RUNNERS = {"t6": run_t6, "t7": run_t7, "t9": run_t9, "t11": run_t11, "ta1": run_ta1, "ta2": run_ta2, "ta8": run_ta8}
+# ---------------------------------------------------------------- T-12 / T-13 (addendum 2026-11-21)
+def run_t12(args, out: Path, seeds) -> dict:
+    import pandas as pd
+    from scipy.stats import spearmanr
+
+    from uavmec.eval import audit
+
+    cfg = audit.make_cfg(V10, 8)
+    tc, td = audit.table4_cd()
+    ec, ed = audit.env_cd(cfg, seeds)
+    pd.DataFrame({"source": ["table4"] * len(tc) + ["env"] * len(ec), "C_bits": list(tc) + list(ec),
+                  "D_s": list(td) + list(ed)}).assign(rate_mbps=lambda d: d["C_bits"] / d["D_s"] / 1e6).to_csv(
+        out / "t12_cd.csv", index=False)
+    s = audit.cd_stats(tc / td, ec / ed, cfg.rate_req_bps)
+    s["table4"]["spearman_C_D"] = float(spearmanr(tc, td).statistic)
+    s["env"]["spearman_C_D"] = float(spearmanr(ec, ed).statistic)
+    s["note"] = "report only; not used to choose a deadline law or any value (Section 14 addendum)"
+    (out / "t12_summary.json").write_text(json.dumps(s, indent=2))
+    print(json.dumps(s))
+    return {}
+
+
+def run_t13(args, out: Path, seeds) -> dict:
+    import pandas as pd
+
+    from uavmec.baselines.policies import POLICIES
+    from uavmec.env.lin_env import LinMECEnv
+    from uavmec.eval import audit
+
+    rows = []
+    for env_name, path in (("v1.0", V10), ("v1.2", V12)):
+        for n in (8, 12):
+            env = LinMECEnv(audit.make_cfg(path, n), sic=True, mode="POS")
+            for pol in ("LocalComputing", "RandomPolicy", "NearestUAVFullPower", "GreedyLocalOrOffload"):
+                eps = [audit.energy_headroom_episode(env, POLICIES[pol](), s) for s in seeds]
+                d = pd.DataFrame(eps)
+                rows.append({"env": env_name, "N": n, "policy": pol, "n_episodes": len(d),
+                             "n_tasks": int(d["n_tasks"].sum()), "fail_energy": int(d["fail_energy"].sum()),
+                             "max_sensor_frac_max": float(d["max_sensor_frac"].max()),
+                             "max_sensor_frac_mean": float(d["max_sensor_frac"].mean()),
+                             "max_uav_frac_max": float(d["max_uav_frac"].max()),
+                             "max_uav_frac_mean": float(d["max_uav_frac"].mean())})
+            print(f"T-13 {env_name} N={n}", flush=True)
+    df = pd.DataFrame(rows)
+    df.to_csv(out / "t13_energy.csv", index=False)
+    s = {"total_fail_energy": int(df["fail_energy"].sum()), "max_sensor_frac": float(df["max_sensor_frac_max"].max()),
+         "max_uav_frac": float(df["max_uav_frac_max"].max()),
+         "statement": ("energy branches of Eq. 15 never triggered in these runs" if df["fail_energy"].sum() == 0
+                       else "energy failures occurred; see t13_energy.csv")}
+    (out / "t13_summary.json").write_text(json.dumps(s, indent=2))
+    print(json.dumps(s))
+    return {}
+
+
+RUNNERS = {"t6": run_t6, "t7": run_t7, "t9": run_t9, "t11": run_t11, "ta1": run_ta1, "ta2": run_ta2, "ta8": run_ta8,
+           "t12": run_t12, "t13": run_t13}
 
 
 def main(argv=None) -> int:

@@ -302,3 +302,68 @@ def test_script_ta2_runs_small(tmp_path):
 
 def test_make_cfg_v12_equals_yaml_v12():
     assert audit.make_cfg(V10, 8, loss_db=7.0) == load_config(V12, n_sensors=8)
+
+
+# ---------------------------------------------------------------- addendum 2026-11-21 (T-9 P-SIC, T-12, T-13)
+def test_t9_sic_prediction_holds_and_lists_violations():
+    sd = pd.DataFrame([
+        {"config": "a", "rule": "independent", "policy": "NearestUAVFullPower", "sic_gain_pp": 1.0},
+        {"config": "a", "rule": "independent", "policy": "GreedyLocalOrOffload", "sic_gain_pp": 5.0},
+        {"config": "b", "rule": "proportional", "policy": "NearestUAVFullPower", "sic_gain_pp": 18.0},
+        {"config": "a", "rule": "independent", "policy": "oracle", "sic_gain_pp": None},
+    ])
+    out = audit.t9_sic_prediction(sd, threshold_pp=5.0)
+    assert out["prediction_holds"] is True and out["violations"] == []
+    assert out["by_rule"]["proportional"]["NearestUAVFullPower"]["max"] == 18.0
+    assert "oracle" not in out["by_rule"]["independent"]
+    sd.loc[1, "sic_gain_pp"] = 5.01
+    out = audit.t9_sic_prediction(sd, threshold_pp=5.0)
+    assert out["prediction_holds"] is False and out["violations"] == [
+        {"config": "a", "policy": "GreedyLocalOrOffload", "sic_gain_pp": 5.01}]
+
+
+def test_t9_sic_prediction_without_independent_rows_is_undecided():
+    sd = pd.DataFrame([{"config": "b", "rule": "equal", "policy": "NearestUAVFullPower", "sic_gain_pp": 3.0}])
+    assert audit.t9_sic_prediction(sd)["prediction_holds"] is None
+
+
+def test_table4_cd_values():
+    c, d = audit.table4_cd()
+    assert len(c) == len(d) == 8
+    assert c[0] == pytest.approx(1.1e6) and d[0] == pytest.approx(0.042)
+
+
+def test_env_cd_uses_env_stream_and_is_policy_free():
+    cfg = load_config(V10, n_sensors=8)
+    c, d = audit.env_cd(cfg, [2000, 2001])
+    assert c.shape == d.shape == (2 * 8 * cfg.n_slots,)
+    env = LinMECEnv(cfg, sic=True, mode="POS")
+    env.reset(seed=2000)
+    assert np.array_equal(c[:8], env.task_sizes) and np.array_equal(d[:8], env.task_deadlines)
+    c2, d2 = audit.env_cd(load_config(V12, n_sensors=8), [2000, 2001])  # generator does not depend on L
+    assert np.array_equal(c, c2) and np.array_equal(d, d2)
+
+
+def test_cd_stats_fields():
+    s = audit.cd_stats(np.array([10e6, 20e6, 40e6]), np.array([5e6, 10e6, 300e6, 30e6]), r0_bps=10e6)
+    assert s["table4"]["max_over_min"] == pytest.approx(4.0)
+    assert s["env"]["frac_below_r0"] == pytest.approx(0.25)
+    assert s["env"]["frac_above_200mbps"] == pytest.approx(0.25)
+    assert 0.0 <= s["ks_pvalue"] <= 1.0 and 0.0 <= s["ks_stat"] <= 1.0
+
+
+def test_energy_headroom_episode_local_on_v10():
+    cfg = load_config(V10, n_sensors=8)
+    env = LinMECEnv(cfg, sic=True, mode="POS")
+    r = audit.energy_headroom_episode(env, POLICIES["LocalComputing"](), 2000)
+    assert 0.0 < r["max_sensor_frac"] < 1e-3 and 0.0 < r["max_uav_frac"] < 1.0
+    assert r["fail_energy"] == 0 and r["n_tasks"] == 8 * cfg.n_slots
+
+
+def test_script_t12_and_t13_run_small(tmp_path):
+    assert script.main(["t12", "--out", str(tmp_path / "t12"), "--n-seeds", "2"]) == 0
+    s = json.loads((tmp_path / "t12" / "t12_summary.json").read_text())
+    assert s["table4"]["n"] == 8 and s["env"]["n"] == 2 * 8 * 10
+    assert script.main(["t13", "--out", str(tmp_path / "t13"), "--n-seeds", "2"]) == 0
+    df = pd.read_csv(tmp_path / "t13" / "t13_energy.csv")
+    assert set(df["env"]) == {"v1.0", "v1.2"} and set(df["N"]) == {8, 12} and len(df) == 2 * 2 * 4

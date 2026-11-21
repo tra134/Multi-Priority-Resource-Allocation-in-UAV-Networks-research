@@ -336,3 +336,89 @@ def list_checkpoints(root: str | Path, n_sensors: int = 8) -> tuple[list[dict], 
             seen[entry["sha256"]] = entry
             uniq.append(entry)
     return uniq, dups
+
+
+# ---------------------------------------------------------------- addendum 2026-11-21 (T-9 P-SIC, T-12, T-13)
+SIC_PREDICTION_PP = 5.0  # P-SIC: independent rule gives SIC gain <= 5 pp at N = 8 (registered 2026-11-21)
+
+
+def t9_sic_prediction(sig: pd.DataFrame, threshold_pp: float = SIC_PREDICTION_PP) -> dict:
+    """SIC gain at N = 8 by sharing rule and policy, and the P-SIC prediction (oracle rows excluded)."""
+    s = sig[(sig["policy"] != "oracle") & sig["sic_gain_pp"].notna()]
+    by_rule = {
+        rule: {pol: {"min": float(g2["sic_gain_pp"].min()), "max": float(g2["sic_gain_pp"].max()),
+                     "mean": float(g2["sic_gain_pp"].mean()), "n_configs": len(g2)}
+               for pol, g2 in g.groupby("policy", sort=False)}
+        for rule, g in s.groupby("rule", sort=False)
+    }
+    ind = s[s["rule"] == "independent"]
+    bad = ind[ind["sic_gain_pp"] > threshold_pp]
+    return {
+        "threshold_pp": threshold_pp,
+        "prediction_holds": None if ind.empty else bool(bad.empty),
+        "violations": [{"config": r.config, "policy": r.policy, "sic_gain_pp": float(r.sic_gain_pp)}
+                       for r in bad.itertuples()],
+        "by_rule": by_rule,
+    }
+
+
+def table4_cd() -> tuple[np.ndarray, np.ndarray]:
+    """Task sizes (bits) and deadlines (s) of the 8 Table 4 tasks (T-5 constants)."""
+    sensors = _t5().SENSORS
+    return np.array([s[2] * 1e6 for s in sensors]), np.array([s[3] for s in sensors])
+
+
+def env_cd(cfg: LinConfig, seeds) -> tuple[np.ndarray, np.ndarray]:
+    """All task sizes and deadlines the environment draws over the episodes (policy-free stream).
+
+    LocalComputing is used only to advance the slots; the env RNG is not consumed by actions.
+    """
+    from uavmec.baselines.policies import POLICIES
+
+    env = LinMECEnv(cfg, sic=True, mode="POS")
+    pol = POLICIES["LocalComputing"]()
+    cs, ds = [], []
+    for seed in seeds:
+        obs, _ = env.reset(seed=seed)
+        rng = np.random.default_rng(seed)
+        while True:
+            cs.append(env.task_sizes.copy())
+            ds.append(env.task_deadlines.copy())
+            obs, _r, term, trunc, _info = env.step(pol.act(env, obs, rng))
+            if term or trunc:
+                break
+    return np.concatenate(cs), np.concatenate(ds)
+
+
+def _rate_desc(rate: np.ndarray, r0_bps: float) -> dict:
+    q = {f"p{p}_mbps": float(np.percentile(rate, p) / 1e6) for p in (1, 5, 25, 50, 75, 95, 99)}
+    return {"n": int(rate.size), "min_mbps": float(rate.min() / 1e6), "max_mbps": float(rate.max() / 1e6),
+            "max_over_min": float(rate.max() / rate.min()), **q,
+            "p99_over_p1": float(np.percentile(rate, 99) / np.percentile(rate, 1)),
+            "frac_below_r0": float(np.mean(rate < r0_bps)), "frac_above_200mbps": float(np.mean(rate > 200e6))}
+
+
+def cd_stats(table_rate: np.ndarray, env_rate: np.ndarray, r0_bps: float) -> dict:
+    """T-12 descriptive statistics and the two-sample KS test of required rate C/D (bit/s)."""
+    from scipy.stats import ks_2samp
+
+    ks = ks_2samp(table_rate, env_rate, alternative="two-sided", method="auto")
+    return {"table4": _rate_desc(table_rate, r0_bps), "env": _rate_desc(env_rate, r0_bps),
+            "ks_stat": float(ks.statistic), "ks_pvalue": float(ks.pvalue), "ks_method": "scipy ks_2samp auto"}
+
+
+def energy_headroom_episode(env: LinMECEnv, policy, seed: int) -> dict:
+    """T-13: max fraction of the initial battery spent (sensors, UAVs) and energy failures in one episode."""
+    obs, _ = env.reset(seed=seed)
+    b0, u0 = env.battery.copy(), env.uav_battery.copy()
+    rng = np.random.default_rng(seed)
+    n_tasks = fail_energy = 0
+    while True:
+        obs, _r, term, trunc, info = env.step(policy.act(env, obs, rng))
+        n_tasks += len(info["outcomes"])
+        fail_energy += sum(1 for o in info["outcomes"] if o.fail_reason == "energy")
+        if term or trunc:
+            break
+    return {"seed": int(seed), "n_tasks": n_tasks, "fail_energy": fail_energy,
+            "max_sensor_frac": float(np.max((b0 - env.battery) / b0)),
+            "max_uav_frac": float(np.max((u0 - env.uav_battery) / u0))}
