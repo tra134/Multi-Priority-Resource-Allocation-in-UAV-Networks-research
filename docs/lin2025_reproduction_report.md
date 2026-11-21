@@ -47,6 +47,10 @@ Gate (spec Section 7): item 1 (ranking) FAIL, item 2 (SIC helps) FAIL, item 3 (F
 - **Statistics**: 5 training seeds per configuration; the training-seed spread (0.26-0.78 pp) exceeds the differences between methods.
 - **Margins chosen after seeing data**: the 1 pp equivalence margin (F-7) was fixed after F-2 was known; the margin-free smallest equivalence margin is reported alongside.
 - **Two FOS_MADDPG sweep runs failed the T1/T2 training checks**; they stay in the analysis as registered.
+- **Deadline law (A-33 vs the text's "proportional to C_n")**: the paper's two Local_Computing numbers (success and latency) cannot both be met by a deadline proportional to task size: with D_n = r C_n, Local success no longer depends on task size, and no c_cyc fits both numbers (T-1, TE-007). Both Local numbers are independent of the carrier bandwidth, so the conflict holds under every bandwidth reading. A-33 (D ~ U(1, 50) ms, independent of C_n) is kept. Its required-rate spread is much wider than Table 4's (p99/p1 53 vs 2.2), but with 8 points the difference is not statistically detectable (T-12, KS p = 0.275; F-13). The HUMAN chose (2026-11-21) to record this here and not to open a new test.
+- **Energy constraint inactive**: in 1 600 non-learning episodes (4 policies, v1.0 and v1.2, N = 8 and 12) no task failed for energy, and no sensor spent more than 8.3e-6 of its battery in an episode (T-13, F-13). So the two energy conditions of Eq. 15 (local energy >= battery, offload energy >= battery) never trigger: the environment in practice enforces only the rate, decoding and deadline conditions of the paper's reward.
+- **UAV trajectory not optimised**: UAVs hover at positions sampled per episode (A-13), because the paper's actor has no trajectory output; one of the paper's three optimisation variables (Q, P, V) is therefore absent from the reproduction.
+- **Bandwidth reading**: B/M = 62.5 MHz per subcarrier is a literal reading of Section 3, but none of the 62.5 MHz configurations matches Table 4 at any extra loss (T-6, F-13); 250 MHz per carrier is kept (A-3).
 
 ## 6. Decisions (HUMAN)
 
