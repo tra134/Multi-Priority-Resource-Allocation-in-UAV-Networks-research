@@ -1,7 +1,7 @@
-"""Audit tests T-6, T-7, T-9, T-11, T-A1, T-A2, T-A8, T-12, T-13 (docs/lin2025_spec.md Section 14).
+"""Audit tests T-6, T-7, T-9, T-11, T-A1, T-A2, T-A8, T-12, T-13, T-15 (docs/lin2025_spec.md Section 14).
 
 Usage: python scripts/audit_tests.py <test> --out <NEW folder> [options]
-  tests: t6 t7 t9 t11 ta1 ta2 ta8 t12 t13 (t12, t13: addendum 2026-11-21)
+  tests: t6 t7 t9 t11 ta1 ta2 ta8 t12 t13 t15 (t12, t13: addendum 2026-11-21; t15: registered 2026-11-21)
 Non-learning policies, fresh or stored actors only (no training), no LLM. Validation seeds only
 (seeds >= 5000 are refused). Writes a NEW folder (refuses an existing one) with a manifest.
 t7 and t9 read the T-6 output (--t6-dir). Consistency checks only, never calibration (Section 14).
@@ -22,7 +22,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-TESTS = ("t6", "t7", "t9", "t11", "ta1", "ta2", "ta8", "t12", "t13")
+TESTS = ("t6", "t7", "t9", "t11", "ta1", "ta2", "ta8", "t12", "t13", "t15")
 TEST_SEED_MIN = 5000
 V10, V12 = ROOT / "configs" / "lin2025.yaml", ROOT / "configs" / "lin2025_v1_2.yaml"
 N_LIST = [2, 4, 6, 8, 10, 12]
@@ -565,8 +565,92 @@ def run_t13(args, out: Path, seeds) -> dict:
     return {}
 
 
+# ---------------------------------------------------------------- T-15 (registered 2026-11-21)
+def run_t15(args, out: Path, seeds) -> dict:
+    import pandas as pd
+    import torch
+
+    from uavmec.env.lin_env import LinMECEnv
+    from uavmec.eval import audit
+
+    torch.set_num_threads(2)
+    summary: dict = {}
+    # Part A (new): stored actors, greedy, on their own training environment
+    uniq, dups = audit.list_checkpoints(args.ckpt_root, 8)
+    events, runs = [], []
+    for e in uniq:
+        cfg = audit.make_cfg(V10, 8, sharing=e["bandwidth_sharing"], loss_db=float(e["extra_link_loss_db"]))
+        env = LinMECEnv(cfg, sic=e["sic"], mode=e["mode"])
+        learner = audit.fresh_learner(e["algo"], env, cfg, e["mode"] == "FOS", int(e["seed"] or 0),
+                                      train_cfg=e["train_config"][e["algo"]])
+        learner.load_state_dict(torch.load(Path(e["dir"]) / "final.pt", weights_only=False)["learner"])
+        method = f"{e['mode']}_{e['algo'].upper()}_{'NOMA' if e['sic'] else 'noSIC'}|{e['bandwidth_sharing']}"
+        ev = audit.sharing_events(env, learner, seeds).assign(method=method, run_dir=e["dir"], sha256=e["sha256"])
+        events.append(ev)
+        sh = ev[ev["shared"]]
+        runs.append({"method": method, "run_dir": e["dir"], "sha256": e["sha256"], "n_offload": len(ev),
+                     "n_shared": len(sh), "frac_shared": len(sh) / len(ev) if len(ev) else float("nan"),
+                     "mean_p_alone": float(ev.loc[~ev["shared"], "power"].mean()),
+                     "mean_p_shared": float(sh["power"].mean()) if len(sh) else float("nan")})
+        print(f"T-15 A {e['dir']} shared={len(sh)}", flush=True)
+    by_method = []
+    if events:
+        allev = pd.concat(events, ignore_index=True)
+        allev.to_csv(out / "t15_a_events.csv", index=False)
+        for method, ev in allev.groupby("method", sort=True):
+            ev2 = ev.assign(seed=ev["run_dir"] + "#" + ev["seed"].astype(str))  # episode = (run, seed) cluster
+            sh = ev2[ev2["shared"]]
+            d, lo, hi = audit.power_diff_ci(ev2) if len(sh) and (~ev2["shared"]).any() else (float("nan"),) * 3
+            grp = sh.drop_duplicates(["run_dir", "seed", "slot", "uav", "sub"])
+            by_method.append({
+                "method": method, "n_runs": ev2["run_dir"].nunique(), "n_offload": len(ev2), "n_shared": len(sh),
+                "frac_shared": len(sh) / len(ev2), "mean_p_alone": float(ev2.loc[~ev2["shared"], "power"].mean()),
+                "mean_p_shared": float(sh["power"].mean()) if len(sh) else float("nan"),
+                "diff_shared_minus_alone": d, "ci_lo": lo, "ci_hi": hi,
+                "frac_br_below_085": float((sh["br_p"] < 0.85).mean()) if len(sh) else float("nan"),
+                "median_br": float(sh["br_p"].median()) if len(sh) else float("nan"),
+                "mean_rate_ratio_br": float((sh["rate_br"] / sh["rate"]).mean()) if len(sh) else float("nan"),
+                "median_rate_ratio_br": float((sh["rate_br"] / sh["rate"]).median()) if len(sh) else float("nan"),
+                "frac_within_005_of_br": float(((sh["power"] - sh["br_p"]).abs() <= 0.05).mean()) if len(sh) else float("nan"),
+                "n_shared_groups": len(grp), "frac_groups_order_inversion": float(grp["order_inversion"].mean()) if len(grp) else float("nan"),
+                "reading": audit.t15_reading(d, hi, len(sh)) if len(sh) else "too few shared events",
+            })
+    pd.DataFrame(runs).to_csv(out / "t15_a_runs.csv", index=False)
+    pd.DataFrame(by_method).to_csv(out / "t15_a_by_method.csv", index=False)
+    summary["part_a"] = {"n_checkpoints": len(uniq), "n_duplicates": len(dups),
+                         "readings": {r["method"]: r["reading"] for r in by_method}}
+    # Part B (seen): best response on the env geometry
+    rows_b = []
+    for name, path in (("v1.0", V10), ("v1.2", V12)):
+        for f in (1.0, 0.45):
+            rows_b.append({"env": name, "bw_frac": f, **audit.geometry_best_response(audit.make_cfg(path, 8), seeds, f)})
+    pd.DataFrame(rows_b).to_csv(out / "t15_b_geometry.csv", index=False)
+    summary["part_b"] = rows_b
+    # Part C (seen): Table 4 sensors
+    rows_c = [r for rd in ("R1", "R2") for L in (0.0, 7.0) for r in audit.table4_best_response(audit.make_cfg(V10, 8), rd, L)]
+    pd.DataFrame(rows_c).to_csv(out / "t15_c_table4.csv", index=False)
+    # Part D (seen): RandomPolicy SIC vs noSIC
+    rows_d = []
+    for name, path in (("v1.0", V10), ("v1.2", V12)):
+        for mode in ("POS", "FOS"):
+            for n in args.n_list:
+                cfg = audit.make_cfg(path, n)
+                sr = {}
+                for sic in (True, False):
+                    eps = _run_policy(cfg, "RandomPolicy", sic, seeds, mode=mode)
+                    sr[sic] = sum(e["n_success"] for e in eps) / sum(e["n_tasks"] for e in eps)
+                rows_d.append({"env": name, "mode": mode, "N": n, "success_sic": sr[True], "success_nosic": sr[False],
+                               "gap_pp": 100 * (sr[True] - sr[False])})
+    pd.DataFrame(rows_d).to_csv(out / "t15_d_random.csv", index=False)
+    summary["part_d"] = {"n_rows": len(rows_d)}
+    summary["note"] = "Parts B-D seen before registration (descriptive); Part A new. Never used to change an assumption."
+    (out / "t15_summary.json").write_text(json.dumps(summary, indent=2, default=str))
+    print(json.dumps(summary, default=str))
+    return {"n_unique_checkpoints": len(uniq)}
+
+
 RUNNERS = {"t6": run_t6, "t7": run_t7, "t9": run_t9, "t11": run_t11, "ta1": run_ta1, "ta2": run_ta2, "ta8": run_ta8,
-           "t12": run_t12, "t13": run_t13}
+           "t12": run_t12, "t13": run_t13, "t15": run_t15}
 
 
 def main(argv=None) -> int:

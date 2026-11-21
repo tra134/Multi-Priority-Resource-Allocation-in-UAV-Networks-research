@@ -367,3 +367,78 @@ def test_script_t12_and_t13_run_small(tmp_path):
     assert script.main(["t13", "--out", str(tmp_path / "t13"), "--n-seeds", "2"]) == 0
     df = pd.read_csv(tmp_path / "t13" / "t13_energy.csv")
     assert set(df["env"]) == {"v1.0", "v1.2"} and set(df["N"]) == {8, 12} and len(df) == 2 * 2 * 4
+
+
+# ---------------------------------------------------------------- T-15 (power control under carrier sharing)
+def test_two_user_rate_matches_noma_group():
+    from uavmec.env.noma import noma_group
+
+    rng = np.random.default_rng(0)
+    for _ in range(300):
+        gn, gj = rng.uniform(1e-12, 1e-8, 2)
+        if rng.uniform() < 0.1:
+            gj = gn  # exact tie
+        bn, bj = rng.uniform(1e7, 2.5e8, 2)
+        sic = bool(rng.integers(0, 2))
+        for n_first_tie in (True, False):
+            g = np.array([gn, gj]) if n_first_tie else np.array([gj, gn])
+            b = np.array([bn, bj]) if n_first_tie else np.array([bj, bn])
+            _, r, _ = noma_group(g, b, 1e-10, 10e6, sic)
+            ref = r[0] if n_first_tie else r[1]
+            got = audit.two_user_rate(np.array([gn]), np.array([gj]), np.array([bn]), np.array([bj]),
+                                      1e-10, 10e6, sic, np.array([n_first_tie]))[0]
+            assert got == pytest.approx(ref, rel=1e-12)
+
+
+def test_best_response_shared_strong_channel_drops_below_partner():
+    h = np.array([2e-9, 1e-9])
+    p_br, r_br, r_act = audit.best_response(h, np.array([1.0, 1.0]), np.array([250e6, 250e6]), 0, 1e-10, 10e6, True, 1.0)
+    assert p_br == pytest.approx(0.49) and r_br > 2 * r_act
+
+
+def test_best_response_alone_is_full_power():
+    p_br, r_br, r_act = audit.best_response(np.array([1e-9]), np.array([0.3]), np.array([250e6]), 0, 1e-10, 10e6, True, 1.0)
+    assert p_br == 1.0 and r_br > r_act
+
+
+class _ShareAll:
+    """Every sensor offloads to UAV 1, carrier 0 except sensor 0 (carrier 1, alone); power 0.2 + 0.1 n."""
+
+    def act(self, obs, state, explore):
+        return [SensorAction(1, 1 if n == 0 else 0, min(1.0, 0.2 + 0.1 * n), 0.5) for n in range(len(obs))]
+
+
+def test_sharing_events_classify_and_check_rates():
+    cfg = load_config(V10, n_sensors=4)
+    env = LinMECEnv(cfg, sic=True, mode="POS")
+    ev = audit.sharing_events(env, _ShareAll(), [2000, 2001])
+    assert len(ev) == 2 * cfg.n_slots * 4
+    assert set(ev.loc[ev["sensor"] == 0, "group_size"]) == {1}
+    assert set(ev.loc[ev["sensor"] > 0, "group_size"]) == {3}
+    sh = ev[ev["shared"]]
+    assert sh["br_p"].notna().all() and ev.loc[~ev["shared"], "br_p"].isna().all()
+    assert (sh["rate_br"] >= sh["rate"] - 1e-6).all()
+
+
+def test_power_diff_cluster_bootstrap_and_reading():
+    ev = pd.DataFrame({"seed": [1, 1, 2, 2], "shared": [True, False, True, False], "power": [0.5, 1.0, 0.6, 1.0]})
+    m, lo, hi = audit.power_diff_ci(ev, n_boot=200)
+    assert m == pytest.approx(-0.45) and lo <= m <= hi
+    assert audit.t15_reading(-0.2, -0.1, 50) == "stored agents lower power when sharing"
+    assert audit.t15_reading(-0.2, 0.01, 50) == "no evidence that stored agents lower power when sharing"
+    assert audit.t15_reading(-0.2, -0.1, 29) == "too few shared events"
+
+
+def test_table4_best_response_rows():
+    rows = audit.table4_best_response(load_config(V10, n_sensors=8), "R1", 0.0)
+    by = {r["sensor"]: r for r in rows}
+    assert set(by) == {"MU0", "MU3", "MU4", "MU5", "MU6", "MU7"}
+    assert by["MU0"]["group_size"] == 1 and by["MU4"]["br_p"] == 1.0
+    assert by["MU5"]["group_size"] == 2 and by["MU5"]["rate_br_mbps"] >= by["MU5"]["rate_mbps"]
+
+
+def test_script_t15_runs_small(tmp_path):
+    out = tmp_path / "t15"
+    assert script.main(["t15", "--out", str(out), "--n-seeds", "2", "--ckpt-root", str(tmp_path / "none")]) == 0
+    s = json.loads((out / "t15_summary.json").read_text())
+    assert s["part_a"]["n_checkpoints"] == 0 and "part_b" in s and "part_d" in s
