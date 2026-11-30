@@ -251,3 +251,29 @@ NearestUAVFullPower noSIC at N = 8: 2.03 -> 3.20 mW. Lin Table 2 (spec Section 4
 Reading (plain): offloading at full power is not an energy trade-off in this environment. At N = 8 on v1.2 the full-power heuristic spends 2.65 mW, less than half of Lin's POS_MADDPG_NOMA (5.68 mW) and below FOS_MADDPG_NOMA (4.195 mW), while its success (0.9671, F-12) is higher than both. The transmission lasts only milliseconds even at full power, so p T0 stays small (A-11), whereas local computation costs about 19 mW. (At v1.2's low SNR a lower power would save some more energy per bit, design E-4; the heuristic does not need it.) Adding an energy term would therefore not remove the heuristic's lead.
 
 Limits: depends on A-11 (e0 = p T0; the paper writes tau p) and A-34 (successful tasks only); Lin's energy unit conversion is unstated (gap analysis H-3); the energy constraint never binds (T-13, F-13). Lin's energy numbers are compared, not used as targets.
+
+## F-16 | 2026-11-30 | env-v3.1 non-learning rho sweep: exit gate NOT passed (UB-0 within 0.3-0.9 pp of the informed heuristic)
+
+Sources: calibration `results/v3_1_rho_calib_2026-11-30/` (`f_values.json` sha256 59fd3fbbaebab6f7..., commit 3b04575, git_dirty false; seeds 1000-1099, 1000 slots); sweep `results/v3_1_sweep_2026-11-30/` (commit 8b86276, git_dirty false, 4 workers, validation seeds 2000-2099, 100 episodes x 10 slots, N = 8, K = 2, M = 4, POS, SIC, v1.2 base; sha256 `per_episode.csv` c9a79fb040b0edd4, `summary.csv` adc29d7f03d591dc, `gate.json` 5b7d745254bc0af2, `rho_realised.csv` 7be4ee5eb2f85594). Registration: spec Section 15 (c7dc48a). Stop rule (no policy above UB-0 in any slot) not triggered.
+
+Calibration: Dbar = 9.72e9 cycles/s (per-slot demand p10 2.34e9, p50 8.01e9, p90 1.99e10); f_c = 6.08, 4.05, 3.04, 2.43 GHz for rho = 0.8, 1.2, 1.6, 2.0. Realised rho on the validation seeds: mean 0.77, 1.15, 1.53, 1.92 (p10-p90 0.21-1.54 at 0.8; 0.52-3.85 at 2.0).
+
+Success rate (mean over 100 episodes):
+
+| Policy | rho 0.8 | 1.2 | 1.6 | 2.0 |
+|---|---|---|---|---|
+| UB-0 (bound) | 0.9140 | 0.8834 | 0.8466 | 0.8134 |
+| InformedEDFGreedy (informed, centralised) | 0.9110 | 0.8774 | 0.8394 | 0.8045 |
+| GreedyLocalOrOffload | 0.8946 | 0.8552 | 0.8135 | 0.7800 |
+| LoadAwareGreedy (decentralised, A-49) | 0.8820 | 0.8345 | 0.7900 | 0.7595 |
+| NearestUAVFullPower | 0.8765 | 0.8174 | 0.7478 | 0.6744 |
+| LocalComputing | 0.6265 | 0.6265 | 0.6265 | 0.6265 |
+| RandomPolicy | 0.5934 | 0.5734 | 0.5512 | 0.5264 |
+
+**Exit gate (registered, Section 15.6): gap UB-0 - best heuristic (InformedEDFGreedy at every level) = 0.30 [0.17, 0.44], 0.60 [0.44, 0.76], 0.73 [0.55, 0.91], 0.89 [0.69, 1.11] pp. 0 of 4 levels reach 5 pp: the gate fails.** LocalComputing is identical at every level (control). Mean energy: NearestUAVFullPower 2.5-2.6 mW, greedy policies 13.8-16.0 mW, Local 18.9 mW. InformedEDFGreedy has no "compute" failures by construction (it keeps tasks it cannot serve local, where they fail as "deadline").
+
+Descriptive only (NOT registered, computed after seeing the gate; same paired bootstrap): gap of UB-0 to the decentralised heuristics. GreedyLocalOrOffload 1.94 [1.62, 2.26], 2.81 [2.45, 3.20], 3.31 [2.91, 3.75], 3.34 [2.91, 3.77] pp; LoadAwareGreedy 3.20, 4.89 [4.34, 5.44], 5.66 [5.10, 6.22], 5.39 [4.88, 5.94] pp; NearestUAVFullPower 3.75 to 13.9 pp.
+
+Reading (plain): adding a UAV CPU budget makes the naive full-offload heuristic fall (0.877 -> 0.674 as rho goes 0.8 -> 2.0), but a simple greedy that sees the slot's tasks schedules almost as well as the exact per-slot optimum of a relaxed problem (within 1 pp), and even the decentralised GreedyLocalOrOffload stays within 2-3.4 pp. In env-v3.1, as registered, there is almost no room for a learned allocation policy to beat simple scheduling. A likely structural reason (not tested): slots are independent (one task per sensor per slot, queues empty at every slot start, batteries never bind), so each slot is a small one-shot scheduling problem that greedy EDF solves nearly optimally; nothing a policy does now affects later slots.
+
+Limits: UB-0 is a relaxation (no interference, zero transmission time), so the true optimum is between the informed heuristic and UB-0; the gap could only be smaller. Only N = 8, POS, SIC, v1.2 base. The descriptive decentralised gaps were not pre-registered and do not change the gate. Priority classes (env-v3.2) were not tested; their analytic estimate (extension design 4.3) used equal CPU sharing, not EDF, and may not carry over.

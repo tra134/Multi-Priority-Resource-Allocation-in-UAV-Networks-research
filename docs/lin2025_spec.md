@@ -532,3 +532,5 @@ Per rho level: `gap = mean_ep(SR_UB0) - mean_ep(SR_best)` with `best` the heuris
 7. Full test suite and ruff clean before the code commit; runs only from the clean code commit.
 
 **Order.** Registration commit (this section and the Section 6 rows only); HUMAN approves the text; test-first code (tests seen failing first); code commit; step 1; config commit; step 2; F-16 in `docs/findings.md` with artifact sha256 and what the results do NOT show; report at the gate.
+
+**Status (2026-11-30, TE-122)**: code commit 3b04575 (339 tests, ruff clean; acceptance checks 1-5 and 7 as tests), configs commit 8b86276. Step 1: Dbar = 9.72e9 cycles/s, f_c = 6.08 / 4.05 / 3.04 / 2.43 GHz. Step 2 from clean 8b86276: stop rule not triggered; **exit gate FAILED** (0 of 4 levels; gap to InformedEDFGreedy 0.30-0.89 pp; F-16). Per 15.6, stage R5 stops here; nothing is re-tuned; the HUMAN decides what follows. Implementation reading recorded: LoadAwareGreedy uses the A-49 miss fraction as `missed_k`.
