@@ -66,6 +66,8 @@ class LinMECEnv:
         if s3_variant is not None and (cfg.uav_compute_hz is not None or cfg.uav_load_obs):  # A-46, A-49
             # the S-3 path has its own UAV compute model (UAV-cb) and would clash with the A-47 queue
             raise ValueError("s3_variant cannot be combined with uav_compute_hz or uav_load_obs (env-v3.1)")
+        if s3_variant is not None and cfg.sensor_energy_budget_j is not None:  # E-4
+            raise ValueError("s3_variant cannot be combined with sensor_energy_budget_j (E-4)")
         self.cfg = cfg
         self.sic = sic
         self.mode = mode
@@ -74,8 +76,10 @@ class LinMECEnv:
         # own S_n = (x, y, E, C, D) plus S_k = (x, y, H, B_k, E_k) of every UAV
         # A-49: two load features per UAV block when uav_load_obs (default off: v1.x dimensions)
         self._uav_feat = 7 if cfg.uav_load_obs else 5
-        self.obs_dim = 5 + self._uav_feat * cfg.n_uavs
-        self.state_dim = 5 * cfg.n_sensors + self._uav_feat * cfg.n_uavs
+        # E-4 (design 11.2): the own block gets a sixth feature, the remaining fraction of the cycle
+        self._sensor_feat = 6 if cfg.sensor_energy_budget_j is not None else 5  # E-4
+        self.obs_dim = self._sensor_feat + self._uav_feat * cfg.n_uavs
+        self.state_dim = self._sensor_feat * cfg.n_sensors + self._uav_feat * cfg.n_uavs
         self.prev_uav_arrivals = np.zeros(cfg.n_uavs)  # A-49: tasks that entered each UAV queue last slot
         self.prev_uav_missed = np.zeros(cfg.n_uavs)  # A-49: queued tasks dropped or late last slot
         self.uav_busy_s = np.zeros(cfg.n_uavs)  # A-47: CPU busy time of the last slot (metric only)
@@ -113,16 +117,21 @@ class LinMECEnv:
 
     def _state_vector(self) -> np.ndarray:
         cfg = self.cfg
+        budget = cfg.sensor_energy_budget_j
         sensors = np.stack(
             [
                 self.sensor_pos[:, 0] / cfg.area_m,
                 self.sensor_pos[:, 1] / cfg.area_m,
-                self.battery / _SENSOR_BATT_NORM_J,
+                self.battery / (_SENSOR_BATT_NORM_J if budget is None else budget),  # E-4: E_n / E_budget
                 self.task_sizes / _TASK_NORM_BITS,
                 self.task_deadlines / _DEADLINE_NORM_S,
             ],
             axis=1,
         )
+        if budget is not None:  # E-4: (H - t) / H, t = 0-based index of the slot being observed
+            sensors = np.concatenate(
+                [sensors, np.full((cfg.n_sensors, 1), (cfg.n_slots - self.t) / cfg.n_slots)], axis=1
+            )
         uavs = np.stack(
             [
                 self.uav_pos[:, 0] / cfg.area_m,
@@ -194,6 +203,8 @@ class LinMECEnv:
         self.uav_pos = self._sample_uav_positions()
         lo, hi = cfg.sensor_battery_j
         self.battery = self._rng.uniform(lo, hi, size=cfg.n_sensors)  # A-10
+        if cfg.sensor_energy_budget_j is not None:  # E-4: draw kept (task streams unchanged), then overwritten
+            self.battery = np.full(cfg.n_sensors, float(cfg.sensor_energy_budget_j))
         lo, hi = cfg.uav_battery_j
         self.uav_battery = self._rng.uniform(lo, hi, size=cfg.n_uavs)  # A-10
         self._new_slot()

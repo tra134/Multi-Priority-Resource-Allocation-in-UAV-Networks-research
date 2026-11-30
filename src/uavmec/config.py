@@ -56,6 +56,9 @@ class LinConfig:
     uav_compute_hz: float | None = None
     # A-49 (env-v3.1): append previous-slot (arrivals_k / N, missed_k / max(1, arrivals_k)) to every UAV block.
     uav_load_obs: bool = False
+    # E-4 (design 11.1): per-cycle energy budget (J) of every sensor, replaces the U(100, 400) kJ battery at reset.
+    # None = v3.1 / v1.x, bit-identical. Requires uav_compute_hz (E-4 is built on env-v3.1).
+    sensor_energy_budget_j: float | None = None  # E-4 (design 11.1)
 
     def __post_init__(self) -> None:
         _validate(self)
@@ -99,6 +102,12 @@ def _validate(c: LinConfig) -> None:
         raise ValueError(f"uav_compute_hz must be None or finite > 0, got {c.uav_compute_hz!r}")
     if c.uav_load_obs and c.uav_compute_hz is None:  # A-49 needs A-46
         raise ValueError("uav_load_obs requires uav_compute_hz")
+    b = c.sensor_energy_budget_j  # E-4 (design 11.1)
+    if b is not None:
+        if not (math.isfinite(b) and b > 0):
+            raise ValueError(f"sensor_energy_budget_j must be None or finite > 0, got {b!r}")
+        if c.uav_compute_hz is None:
+            raise ValueError("sensor_energy_budget_j requires uav_compute_hz (E-4 is built on env-v3.1)")
     if c.bandwidth_sharing not in BANDWIDTH_SHARING:
         raise ValueError(f"bandwidth_sharing must be one of {BANDWIDTH_SHARING}, got {c.bandwidth_sharing!r}")
 

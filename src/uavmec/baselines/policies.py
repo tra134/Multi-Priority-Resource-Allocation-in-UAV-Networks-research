@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from uavmec.env.energy import local_energy_required
 from uavmec.env.types import SensorAction
 from uavmec.env.uav_compute import edf_schedule
 
@@ -157,6 +158,40 @@ class LoadAwareGreedy(Policy):
         return acts
 
 
+def _informed_plan(env, n_s: int) -> tuple[list[SensorAction], np.ndarray]:
+    """The InformedEDFGreedy plan and the mask of tasks it could not serve (locally infeasible, not accepted)."""
+    cfg = env.cfg
+    k_n, m = _n_uavs(env), _n_sub(env)
+    c, d = np.asarray(env.task_sizes, float), np.asarray(env.task_deadlines, float)
+    g = np.asarray(env.channel_gain, float)
+    rmax = cfg.subcarrier_bw_hz * np.log2(1.0 + g * cfg.p_max_w / cfg.noise_w)
+    proc = c * cfg.c_cyc / cfg.uav_compute_hz
+    local = _local_ok(env)
+    accepted: list[list[int]] = [[] for _ in range(k_n)]
+    arrival = c[:, None] / rmax
+    sub_use = np.zeros((k_n, m), dtype=int)
+    acts = [SensorAction(0, 0, 0.0, 0.0) for _ in range(n_s)]
+    unserved = np.zeros(n_s, dtype=bool)
+    for n in sorted((i for i in range(n_s) if not local[i]), key=lambda i: (d[i], i)):
+        best = None  # (completion, k)
+        for k in range(k_n):
+            if rmax[n, k] < cfg.rate_req_bps:
+                continue
+            ids = accepted[k] + [n]
+            comp, served = edf_schedule(arrival[ids, k], proc[ids], d[ids])
+            if served.all() and (best is None or comp[-1] < best[0]):
+                best = (float(comp[-1]), k)
+        if best is None:
+            unserved[n] = True
+            continue
+        k = best[1]
+        sub = int(np.argmin(sub_use[k]))  # least used, lower m on ties
+        sub_use[k, sub] += 1
+        accepted[k].append(n)
+        acts[n] = SensorAction(k + 1, sub, 1.0, 1.0)
+    return acts, unserved
+
+
 class InformedEDFGreedy(Policy):
     """env-v3.1 (docs/lin2025_spec.md 15.3), INFORMED centralised reference: reads the global state.
 
@@ -168,40 +203,149 @@ class InformedEDFGreedy(Policy):
     name = "InformedEDFGreedy"
 
     def act(self, env, obs, rng):
-        cfg = env.cfg
-        if cfg.uav_compute_hz is None:
+        if env.cfg.uav_compute_hz is None:
             raise ValueError("InformedEDFGreedy needs env-v3.1 (uav_compute_hz)")
+        return _informed_plan(env, len(obs))[0]
+
+
+def _e4_setup(env, name: str):
+    """E-4 common quantities (design 11.4): rmax (N, K) alone-rate at full power, proc, eL, local-ok, skip, remaining."""
+    cfg = env.cfg
+    if cfg.uav_compute_hz is None or cfg.sensor_energy_budget_j is None:
+        raise ValueError(f"{name} needs env-v3.2e (uav_compute_hz and sensor_energy_budget_j)")
+    c = np.asarray(env.task_sizes, float)
+    skip = [SensorAction(int(k) + 1, 0, 0.0, 0.0) for k in _nearest_uav(env)]  # power 0 -> 0 energy, failure
+    e_loc = np.asarray(local_energy_required(c, cfg.c_cyc, cfg.kappa, cfg.f_sensor_hz), float)
+    return c, np.asarray(env.task_deadlines, float), np.asarray(env.channel_gain, float), e_loc, skip, np.asarray(
+        env.battery, float)
+
+
+def _alone_rate(env, g, p):
+    """Interference-free rate B_m log2(1 + g p / sigma^2) on the whole carrier (design 11.3)."""
+    cfg = env.cfg
+    return cfg.subcarrier_bw_hz * np.log2(1.0 + np.asarray(g, float) * p / cfg.noise_w)
+
+
+class MyopicGreedy(Policy):
+    """E-4 (design 11.4), informed: maximise this slot, ignore the future.
+
+    Starts from the InformedEDFGreedy plan (full power). A planned local task whose eL exceeds the remaining energy
+    E_n is offloaded instead if some UAV can take it (the simulated A-47 schedule, with all tasks the plan already
+    sends there plus this one, stays on time; Rmax >= R_0) at an affordable full-power cost p_max C / Rmax <= E_n;
+    otherwise it is skipped (power 0). A planned offload whose full-power cost exceeds E_n goes local if T^l <= D and
+    eL <= E_n, else it is skipped. Tasks the plan leaves unserved are skipped.
+    Readings: (a) a planned-local task that switches to offload is checked against the plan's offloaded tasks plus
+    the earlier switched ones (sensor order); it keeps the full-power arrival C / Rmax, and takes the least used
+    subcarrier of that UAV counting the plan's subcarriers; (b) a planned offload that goes local or is skipped is
+    NOT removed from the schedule used for later checks (its slot is left unused, a conservative choice);
+    (c) "unserved" = not locally feasible and not accepted by the plan."""
+
+    name = "MyopicGreedy"
+
+    def act(self, env, obs, rng):
+        cfg = env.cfg
+        c, d, g, e_loc, skip, e_rem = _e4_setup(env, self.name)
         n_s, k_n, m = len(obs), _n_uavs(env), _n_sub(env)
-        c, d = np.asarray(env.task_sizes, float), np.asarray(env.task_deadlines, float)
-        g = np.asarray(env.channel_gain, float)
-        rmax = cfg.subcarrier_bw_hz * np.log2(1.0 + g * cfg.p_max_w / cfg.noise_w)
+        plan, unserved = _informed_plan(env, n_s)
+        t_loc_ok = _local_ok(env)
+        rmax = _alone_rate(env, g, cfg.p_max_w)
+        e_off = cfg.p_max_w * c[:, None] / rmax  # full-power energy p_max C / Rmax (N, K)
         proc = c * cfg.c_cyc / cfg.uav_compute_hz
-        local = _local_ok(env)
-        accepted: list[list[int]] = [[] for _ in range(k_n)]
         arrival = c[:, None] / rmax
+        members: list[list[int]] = [[n for n in range(n_s) if plan[n].target == k + 1] for k in range(k_n)]
         sub_use = np.zeros((k_n, m), dtype=int)
-        acts = [SensorAction(0, 0, 0.0, 0.0) for _ in range(n_s)]
-        for n in sorted((i for i in range(n_s) if not local[i]), key=lambda i: (d[i], i)):
-            best = None  # (completion, k)
-            for k in range(k_n):
-                if rmax[n, k] < cfg.rate_req_bps:
+        for n in range(n_s):
+            if plan[n].target > 0:
+                sub_use[plan[n].target - 1, plan[n].subcarrier] += 1
+        out = list(plan)
+        for n in range(n_s):
+            a = plan[n]
+            if unserved[n]:
+                out[n] = skip[n]
+            elif a.target == 0:  # planned local (T^l <= D)
+                if e_loc[n] <= e_rem[n]:
                     continue
-                ids = accepted[k] + [n]
-                comp, served = edf_schedule(arrival[ids, k], proc[ids], d[ids])
-                if served.all() and (best is None or comp[-1] < best[0]):
-                    best = (float(comp[-1]), k)
-            if best is None:
-                continue
-            k = best[1]
-            sub = int(np.argmin(sub_use[k]))  # least used, lower m on ties
-            sub_use[k, sub] += 1
-            accepted[k].append(n)
-            acts[n] = SensorAction(k + 1, sub, 1.0, 1.0)
-        return acts
+                best = None  # (completion, k)
+                for k in range(k_n):
+                    if rmax[n, k] < cfg.rate_req_bps or e_off[n, k] > e_rem[n]:
+                        continue
+                    ids = members[k] + [n]
+                    comp, served = edf_schedule(arrival[ids, k], proc[ids], d[ids])
+                    if served.all() and (best is None or comp[-1] < best[0]):
+                        best = (float(comp[-1]), k)
+                if best is None:
+                    out[n] = skip[n]
+                else:
+                    k = best[1]
+                    sub = int(np.argmin(sub_use[k]))
+                    sub_use[k, sub] += 1
+                    members[k].append(n)
+                    out[n] = SensorAction(k + 1, sub, 1.0, 1.0)
+            else:  # planned offload
+                k = a.target - 1
+                if e_off[n, k] <= e_rem[n]:
+                    continue
+                out[n] = SensorAction(0, 0, 0.0, 0.0) if (t_loc_ok[n] and e_loc[n] <= e_rem[n]) else skip[n]
+        return out
+
+
+class BudgetPaced(Policy):
+    """E-4 (design 11.4), informed: spend the budget evenly over the cycle (margin 2 and pacing factor 2 fixed).
+
+    All tasks, locally feasible ones too, in EDF order (D_n, n), are tried on the UAVs first with power
+    p = min(p_max, 2 p_min), p_min from R_req = max(R_0, C / (D - p_n)) (not offloadable if D - p_n <= 0 or
+    p_min > p_max). Arrival = C / Rmax(p) (interference-free), energy p C / Rmax(p) must be <= E_n. The UAV is the one
+    where the simulated A-47 schedule with all accepted tasks stays on time, earliest completion; subcarrier = the
+    least used on it. A task not accepted goes local iff T^l <= D and eL <= 2 E_n / (H - t) (t = 0-based slot index,
+    the design's (H - t + 1) with 1-based t), else it is skipped (power 0).
+    Reading: power_frac = p / p_max exactly, so the sensor transmits at p (no rounding)."""
+
+    name = "BudgetPaced"
+
+    def act(self, env, obs, rng):
+        cfg = env.cfg
+        c, d, g, e_loc, skip, e_rem = _e4_setup(env, self.name)
+        n_s, k_n, m = len(obs), _n_uavs(env), _n_sub(env)
+        proc = c * cfg.c_cyc / cfg.uav_compute_hz
+        t_loc_ok = _local_ok(env)
+        left = max(1, cfg.n_slots - env.t)  # H - t, t 0-based
+        sub_use = np.zeros((k_n, m), dtype=int)
+        accepted: list[list[int]] = [[] for _ in range(k_n)]
+        arr_of: dict[int, float] = {}
+        out = list(skip)
+        for n in sorted(range(n_s), key=lambda i: (d[i], i)):
+            best = None  # (completion, k, power, arrival)
+            if d[n] - proc[n] > 0:
+                r_req = max(cfg.rate_req_bps, c[n] / (d[n] - proc[n]))
+                for k in range(k_n):
+                    p_min = (2.0 ** (r_req / cfg.subcarrier_bw_hz) - 1.0) * cfg.noise_w / g[n, k]
+                    if p_min > cfg.p_max_w:
+                        continue
+                    p = min(cfg.p_max_w, 2.0 * p_min)
+                    rate = float(_alone_rate(env, g[n, k], p))
+                    arr = c[n] / rate
+                    if p * arr > e_rem[n]:
+                        continue
+                    ids = accepted[k] + [n]
+                    arrs = np.array([arr_of[i] for i in accepted[k]] + [arr])
+                    comp, served = edf_schedule(arrs, proc[ids], d[ids])
+                    if served.all() and (best is None or comp[-1] < best[0]):
+                        best = (float(comp[-1]), k, p, arr)
+            if best is not None:
+                _, k, p, arr = best
+                sub = int(np.argmin(sub_use[k]))
+                sub_use[k, sub] += 1
+                accepted[k].append(n)
+                arr_of[n] = arr
+                out[n] = SensorAction(k + 1, sub, p / cfg.p_max_w, 1.0)
+            elif t_loc_ok[n] and e_loc[n] <= 2.0 * e_rem[n] / left:
+                out[n] = SensorAction(0, 0, 0.0, 0.0)
+        return out
 
 
 POLICIES = {
     c.name: c for c in (
         LocalComputing, RandomPolicy, NearestUAVFullPower, GreedyLocalOrOffload, LoadAwareGreedy, InformedEDFGreedy,
+        MyopicGreedy, BudgetPaced,
     )
 }
