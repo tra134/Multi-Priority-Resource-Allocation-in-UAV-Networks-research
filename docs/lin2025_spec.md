@@ -150,6 +150,10 @@ Local_Computing **success rate is not calibrated**; it is a validation check aga
 | A-43 (recorded 2026-11-19; code unchanged) | What happens at the end of a cycle T (episode = 10 slots, A-9). The paper recharges batteries every cycle (Eq. 9-10) but does not say whether the learner treats the cycle end as a terminal state | Time-limit **truncation**: `terminated` is always False and `truncated` is True at t = T; the critic still bootstraps from the next state (MADDPG stores terminal = 0, `agents/maddpg.py` `observe`; MAPPO cuts the GAE trace at the episode end but keeps the value bootstrap, `agents/mappo.py`). Alternative: **termination** at t = T (no bootstrap) | Was an implicit choice of the code since R3, found by an external review (TE-095), recorded with HUMAN approval 2026-11-19. Not a confirmed bug: with gamma = 0.9 and T = 10 the effect is expected to be small, but it is unmeasured. Not changed, nothing retrained; listed as future sensitivity analysis FS-1 (Section 11) |
 | A-44 (adopted 2026-11-20 by test T-5, L* = 7.0 dB; lin-env-v1.2 only, v1.0 has L = 0; Section 13) | Unstated extra loss in the link budget | Extra link loss L dB on every sensor-UAV link: |h_nk|^2 = beta0 * 10^(-L/10) / (H^2 + d^2); L = 0 is v1.0. Equivalent to raising the noise by L dB. beta0 stays -50 dB (Table 1 literal), A-1 distance law unchanged | NOT stated by Lin. Candidate reading (antenna or implementation loss). Motivation: P-003 and test T-2 (MU6 of Table 4 predicted to succeed, paper says it fails). Value decided by T-5 only (rule: 0 in F or F empty means not adopted). T-5 result: F = [5.0, 8.75] dB under both readings (`results/t5_table4_snr_2026-11-20/`), 0 not in F, L* = 7.0 dB. Weak evidence (6 offloading sensors of one slot, range seen in an exploratory probe before registration). Added assumption, not a replacement; learned methods not retrained on v1.2 |
 | A-45 (recorded 2026-11-20; code unchanged; documentation only, like A-43) | Actor head layout drawn in Lin Fig. 3 (p. 9): the `m` head has a Sigmoid and is labelled "Carrier bandwidth allocation"; the 2-unit head is labelled "Transmitting power & CPU allocation". Sections 4.2 and 5.3 of the text describe a subcarrier matching vector V_n (argmax), a bandwidth fraction and a power fraction | Our reading (Section 3, Section 10, `agents/common.py`): heads (K+1 Gumbel-Softmax target, M Gumbel-Softmax subcarrier, 2 sigmoid = power_frac and bw_frac); the subcarrier is chosen by argmax with a straight-through gradient. Alternative (Fig. 3 literal): sigmoid `m` head as a per-carrier bandwidth vector with argmax selection and no gradient path for the carrier choice; the second pair is "power and CPU", CPU irrelevant here (UAV compute time negligible, Sec. 3.1) | Found by the agent-side audit (`docs/repro_audit_agent.md`, E2/E3, TE-110). Figure and text disagree, and the authors cannot be asked (TE-111). Not changed, nothing retrained; the Fig. 3 literal architecture is a possible future sensitivity analysis (audit proposal T-A7, which needs training and is NOT registered or approved) |
+| A-46 (env-v3.1 extension only, registered 2026-11-30; Section 15) | UAV computation time (Lin: negligible) | Offloaded tasks are processed on one UAV CPU of rate f_c with c_cyc = 24.5 cycles/bit; offload energy unchanged | Our design (extension, not a reading of Lin); design E-1 |
+| A-47 (env-v3.1 only; Section 15) | Order of service on a UAV CPU | Non-preemptive work-conserving EDF among arrived tasks, drop a task that cannot finish by its deadline, failure label "compute" | Our design; matches the UB-0 structure; design E-8 |
+| A-48 (env-v3.1 only; Section 15) | UAV CPU rate for the extension | f_c(rho) = Dbar / (K rho), rho in {0.8, 1.2, 1.6, 2.0}, Dbar from calibration seeds 1000-1099 | Our design; one load knob keeps N, K, M and the task law fixed; design E-9 |
+| A-49 (env-v3.1 only; Section 15) | UAV load information for agents | Previous-slot arrivals_k / N and missed_k / max(1, arrivals_k) appended to every S_k, for every method | Our design; equal information for all methods; design E-10 |
 | A-7 | SIC decoding failure | d_j = 1 iff R_j >= R_0 at decoding time | Paper ties success to the rate threshold |
 | A-8 | Eq. 5 uses |h_nk|^2 for interferers | Use |h_jk|^2 | Physical meaning |
 | A-9 | "Number of time slots in a cycle: 10 s" | Episode = 10 slots of 1 s | Literal reading |
@@ -463,3 +467,68 @@ Written after an external review of the environment (TE-113) and before any T-6.
 ### Order, stop rules and reporting
 
 Registration commit (this section only), then test-first code (each test run and seen to fail before the implementation), ruff, code commit, then every run from that clean commit. If any stop rule above triggers, the affected test stops and is reported; no reinterpretation. Results go to `docs/findings.md` as F-13 with artifact paths and sha256, with an explicit statement of what the tests do NOT show. No push.
+
+## 15. Environment env-v3.1 and the non-learning rho sweep (registered 2026-11-30, before any v3.1 code or run)
+
+**Approval (HUMAN, 2026-11-30)**: start of plan stage R5 (TE-118, TE-119; supervisor confirmation reported by the HUMAN). Design source: `docs/extension_design.md` Section 10. This section must be approved by the HUMAN as written before any v3.1 code is written. NOT approved by this section: training, pilots, LLM calls, priority classes (env-v3.2), test seeds (5000+), any change to v1.0/v1.1/v1.2 defaults or results, push.
+
+**Status of this environment.** env-v3.1 is an **extension** designed by us, not a reproduction. It drops Lin's statement that UAV computation time is negligible (P: Section 3.1). Its numbers are never compared with Lin's published numbers and never mixed with the reproduction results. Base: lin-env-v1.2 (tag `lin-env-v1.2`, f4e8f0c): A-44 L = 7 dB, `bandwidth_sharing` independent, every other assumption and calibrated value unchanged (c_cyc = 24.5, kappa = 1.0009e-27), N = 8, K = 2, M = 4, POS, SIC.
+
+### 15.1 New assumptions (extension only; never active in v1.x)
+
+| ID | Design name | Assumption |
+|---|---|---|
+| A-46 | E-1 | **UAV compute budget.** An offloaded task must also be computed on its UAV: processing time `p_n = C_n * c_cyc / f_c`, with the sensor's c_cyc = 24.5 cycles/bit (C-1; the paper gives no UAV value) and one CPU of rate `f_c` per UAV (same for every UAV). Offload energy is unchanged (the sensor only transmits, Eq. 8, A-11); UAV compute energy is not modelled. |
+| A-47 | E-8 | **Scheduler on each UAV.** A task enters UAV k's queue at its arrival time `a_n = T^0_n = C_n / R_n` (all tasks are generated at the slot start) only if its communication succeeded (decoded / R_n >= R_0, T^0_n <= D_n, offload energy available). The CPU serves queued tasks one at a time, non-preemptively, work-conserving, in EDF order (earliest D_n first; ties by sensor index). **Discard rule:** when a task would start at time s with `s + p_n > D_n`, it is dropped without using the CPU. A task succeeds iff it completes at `c_n <= D_n`; its latency is `c_n` (transmission + waiting + processing). Failure label `"compute"` (new; priority decode/rate > deadline > compute > energy, extends A-19). Queues are empty at each slot start (deadlines <= 50 ms, slot 1 s; no carry-over). |
+| A-48 | E-9 | **CPU rate as the only load knob.** `f_c(rho) = Dbar / (K * rho)`, `Dbar` = mean over slots of the per-slot demand `sum_n 1[T^l_n > D_n] * c_cyc * C_n / D_n` (design 2.1; cycles/s), estimated on calibration seeds 1000-1099 (N = 8, 10 slots each, tasks from the env's own reset RNG). Levels rho in {0.8, 1.2, 1.6, 2.0}. f_c differs from Table 1's 1.4 GHz (which stays as `f_uav_hz`, unused). |
+| A-49 | E-10 | **UAV load feedback in the observation.** For each UAV k, two features from the previous slot: `arrivals_k / N` (tasks that entered k's queue) and `missed_k / max(1, arrivals_k)` (queued tasks dropped or late). Zeros in the first slot of an episode. Appended to every UAV block S_k of every sensor's observation and of the critic state, for every method. No RNG draws. |
+
+These rows are added to Section 6 with this section as reference. Each is marked `# A-46` ... `# A-49` in code.
+
+### 15.2 Upper bound UB-0 (per slot, exact MILP)
+
+For each slot, from the env state (positions, gains with A-44, C_n, D_n):
+- Local value `l_n = 1[T^l_n <= D_n]`.
+- Interference-free best rate to UAV k: `Rmax_nk = B_m log2(1 + |h_nk|^2 p_max / sigma^2)` (full power, full carrier, no co-channel user); `t_nk = C_n / Rmax_nk`. Eligibility `e_nk = 1[Rmax_nk >= R_0 and t_nk + p_n <= D_n]`.
+- Binary `x_nk` (k = 1..K), `x_nk <= e_nk`, `sum_k x_nk <= 1`.
+- EDF feasibility with common release 0 on each UAV: for every j and k, `sum_{i : (D_i, i) <= (D_j, j)} p_i x_ik <= D_j + M_big (1 - x_jk)`, `M_big = sum_i p_i`.
+- Objective: maximise `sum_n [ l_n (1 - sum_k x_nk) + sum_k x_nk ]` (number of successful tasks). Solved with `scipy.optimize.milp`; UB-0 success of the slot = optimum / N.
+- Why it is an upper bound (stated in the code docstring): in env-v3.1 an offloaded success needs R_n >= R_0 with R_n <= Rmax_nk, completes no earlier than T^0_n + p_n >= t_nk + p_n, and the set of tasks completed on time on one CPU with releases >= 0 is EDF-feasible with common release 0. Energy is never binding (T-13) and is ignored. So every policy's slot success <= UB-0.
+
+### 15.3 Non-learning policies
+
+Existing (unchanged code): LocalComputing, RandomPolicy, NearestUAVFullPower, GreedyLocalOrOffload. New:
+- **LoadAwareGreedy (decentralised; uses only the own task, the own distances and A-49 features)**: local if T^l_n <= D_n; otherwise UAV `argmin_k [ arrivals_k / N + missed_k + d_nk / d_diag ]` (d_diag = area diagonal; ties to the lower k), subcarrier = own index mod M, full power, full bandwidth.
+- **InformedEDFGreedy (informed, centralised reference; reads global state)**: locally feasible tasks stay local; the others in EDF order; each is tentatively added to each UAV with an estimated arrival `t_nk` (full power, full carrier, interference ignored; subcarrier = the least used on that UAV) and the A-47 schedule of that UAV is simulated; the task goes to the UAV where all its already accepted tasks and itself finish on time, choosing the earlier completion; if none, it stays local (and fails). Labelled "informed" in every table.
+
+The best heuristic at a rho level is the policy with the highest mean success there, informed policies included (a conservative gate).
+
+### 15.4 Implementation contract
+
+- `LinConfig`: `uav_compute_hz: float | None = None` (None = v1.x behaviour, bit-identical; A-46/A-47 off) and `uav_load_obs: bool = False` (A-49). Guards: both raise ValueError with an `s3_variant`; `uav_load_obs` requires `uav_compute_hz`.
+- Pure functions, unit-tested: `src/uavmec/env/uav_compute.py` (`edf_schedule(arrival, proc, deadline) -> completion, served`), `src/uavmec/eval/upper_bound.py` (`ub0_slot(...)`).
+- Configs: `configs/lin2025_v3_1.yaml` = v1.2 + `uav_load_obs: true`; `uav_compute_hz` is supplied per rho level from the calibration artifact (15.5 step 1); after step 1 the four values are written into `configs/lin2025_v3_1_rho{08,12,16,20}.yaml` in a separate commit before step 2.
+- Scripts (refuse seeds >= 5000 and existing output folders; manifest with config, config sha256, git commit, git_dirty, seeds, timestamp, runtime, `llm_client` "none"; run from a clean commit): `scripts/v3_1_rho_calibrate.py`, `scripts/run_v3_1_sweep.py`.
+- Local resources: parallel workers allowed (HUMAN 2026-11-30); the sweep script checks available RAM before starting and keeps at least 1 GB free; niced.
+
+### 15.5 Procedure
+
+1. **Calibration (closed form, no policy):** `Dbar` and the four `f_c` from seeds 1000-1099. Output `results/v3_1_rho_calib_<date>/` (`f_values.json`, per-slot demand quantiles, manifest).
+2. **Sweep (validation seeds 2000-2099, 100 episodes x 10 slots, N = 8):** for each rho level, the six policies of 15.3 and UB-0 on the same seeded task streams (A-36). Output `results/v3_1_sweep_<date>/`: `per_episode.csv`, `summary.csv`, `gate.json`, `rho_realised.csv` (per-slot rho_cpu on these seeds: mean, p10, p90), `manifest.json`.
+3. **Reported per policy and level:** success, mean latency of successful tasks, energy (A-34), fail-reason counts (decode/rate, deadline, compute, energy), UAV CPU busy time per slot, load split between the UAVs.
+
+### 15.6 Exit gate (fixed now)
+
+Per rho level: `gap = mean_ep(SR_UB0) - mean_ep(SR_best)` with `best` the heuristic with the highest mean success; 95% CI of the paired per-episode difference (percentile bootstrap, 10 000 resamples, RNG seed 0). A level passes iff `gap >= 5.0 pp` and the CI lower bound > 0. **Gate passes iff at least 2 of the 4 levels pass.** DRL (R6) is proposed only at passing levels. If the gate fails, the result is reported and stage R5 stops; nothing is re-tuned toward passing (the HUMAN decides what follows). The gap is a necessary condition for learning to help, not evidence that it will.
+
+### 15.7 Acceptance checks and stop rules
+
+1. With `uav_compute_hz = None` and `uav_load_obs = False`: `tests/data/v1_reference_s3.json` reproduced exactly; existing v1.1 and v1.2 tests pass.
+2. LocalComputing per-episode results identical between v3.1 (every rho level) and v1.2 (design 7.3 e).
+3. Continuity: with `uav_compute_hz = 1e18`, NearestUAVFullPower per-episode success equals v1.2 exactly on 20 validation episodes.
+4. `edf_schedule` unit tests (hand-computed cases: idle gaps, ties, discard rule) and env tests for the `"compute"` label and A-49 features (first slot zeros; values after a hand-built slot).
+5. UB-0 equals brute force (all (K+1)^N assignments with the EDF test) on 200 random instances with N <= 6.
+6. **Stop rule during the sweep:** if any policy's success count in any slot exceeds UB-0 for that slot, the sweep stops and the case is reported (bug in env or bound).
+7. Full test suite and ruff clean before the code commit; runs only from the clean code commit.
+
+**Order.** Registration commit (this section and the Section 6 rows only); HUMAN approves the text; test-first code (tests seen failing first); code commit; step 1; config commit; step 2; F-16 in `docs/findings.md` with artifact sha256 and what the results do NOT show; report at the gate.
