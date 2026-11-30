@@ -31,6 +31,13 @@ CENTRALISED = [c1.OPP, c1.BP, "MyopicGreedy"]
 R_THRESHOLD = 0.5
 
 
+def _init_worker() -> None:
+    """Own initializer (P-037: c1_nsweep is loaded by path, so its functions cannot be pickled for spawn)."""
+    import os
+
+    os.nice(10)
+
+
 def run_job(job) -> list[dict]:
     import numpy as np
 
@@ -121,7 +128,7 @@ def main(argv=None) -> int:
     if workers == 1:
         res = [run_job(j) for j in jobs]
     else:
-        with mp.get_context("spawn").Pool(workers, initializer=c1._init_worker) as pool:
+        with mp.get_context("spawn").Pool(workers, initializer=_init_worker) as pool:
             res = pool.map(run_job, jobs)
     per = pd.DataFrame([r for rows in res for r in rows])
     per.to_csv(out / "per_episode.csv", index=False)
