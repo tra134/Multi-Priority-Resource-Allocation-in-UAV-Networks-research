@@ -534,3 +534,44 @@ Per rho level: `gap = mean_ep(SR_UB0) - mean_ep(SR_best)` with `best` the heuris
 **Order.** Registration commit (this section and the Section 6 rows only); HUMAN approves the text; test-first code (tests seen failing first); code commit; step 1; config commit; step 2; F-16 in `docs/findings.md` with artifact sha256 and what the results do NOT show; report at the gate.
 
 **Status (2026-11-30, TE-122)**: code commit 3b04575 (339 tests, ruff clean; acceptance checks 1-5 and 7 as tests), configs commit 8b86276. Step 1: Dbar = 9.72e9 cycles/s, f_c = 6.08 / 4.05 / 3.04 / 2.43 GHz. Step 2 from clean 8b86276: stop rule not triggered; **exit gate FAILED** (0 of 4 levels; gap to InformedEDFGreedy 0.30-0.89 pp; F-16). Per 15.6, stage R5 stops here; nothing is re-tuned; the HUMAN decides what follows. Implementation reading recorded: LoadAwareGreedy uses the A-49 miss fraction as `missed_k`.
+
+## 16. Direction (c): N-sweep audit and compact DRL runs (registered 2026-11-30, before any code or run of this section)
+
+**Approval (HUMAN, 2026-11-30, TE-126)**: direction (c) (plan Section 2b), with the decentralised heuristics, the N-sweep N in {8, 16, 24, 32} and mandatory compact DRL runs. NOT approved by this section: push (needed for Colab; own approval), LLM calls, any change of an existing environment default, config or result, priority classes. Everything below is descriptive measurement; no environment value is calibrated here.
+
+### 16.1 Regimes and scaling with N
+
+K = 2, M = 4, POS, SIC, v1.2 link budget (A-44) in every regime; N in {8, 16, 24, 32} (carrier contention grows with N because K M = 8 is fixed).
+- **R-A lin-env-v1.2**: `configs/lin2025_v1_2.yaml` (no UAV compute, Lin's battery).
+- **R-B env-v3.1 at rho = 1.6**: `configs/lin2025_v3_1_rho16.yaml` with `uav_compute_hz = f_c(N) = 3037877644.5754967 * N / 8` (A-48 at N = 8, scaled with N because the demand Dbar is a sum of i.i.d. per-sensor terms, so rho stays 1.6 in expectation).
+- **R-C env-v3.2e at eta = 0.05, rho = 1.6**: as R-B plus `sensor_energy_budget_j = 0.05 * 0.195574077146875` J per sensor (E_ref of F-17; per sensor, so independent of N).
+
+### 16.2 Bounds
+- R-A: UB-0 with zero processing time (`ub0_arrays` with f_c = inf): valid because v1.2 has no UAV compute time; per slot.
+- R-B: UB-0 (Section 15.2), per slot. R-C: UB-H (extension design 11.3), per episode.
+- Solver limit: 120 s per MILP. If HiGHS stops before proving optimality, the reported bound is floor(dual bound) (still a valid upper bound) and the case is flagged in the output; never the incumbent.
+- Stop rule: a policy above the bound (per slot for UB-0, per episode for UB-H) stops the run and is reported.
+
+### 16.3 Policies: centralised versus decentralised
+- **Centralised (informed: read every sensor's task and channel)**: R-A GreedyLocalOrOffload, NearestUAVFullPower; R-B InformedEDFGreedy, GreedyLocalOrOffload, NearestUAVFullPower; R-C OpportunisticPaced(1.5, 2) (fixed best of F-18), BudgetPaced(2, 2), MyopicGreedy.
+- **Decentralised (only the sensor's own observation of Section 3 plus E-4/A-49 features where present: own position, own task C, D, own battery and time-to-go, UAV positions, previous-slot UAV load; known constants of the config; the own channel gain follows from the positions and the A-1/A-44 law)**:
+  - **DecGreedy** (all regimes): local if T^l <= D; otherwise UAV k* = argmin_k [ d_nk / d_diag + (arrivals_k / N + missed_k when A-49 features exist) ] (ties lower k), subcarrier n mod M, full power, full bandwidth.
+  - **DecOpportunisticPaced(1.5, 2)** (R-C only): with the allowance a = 2 E_n / (H - t) (t 0-based): offload to k* at p = min(p_max, 1.5 p_min) (p_min from R_req = max(R_0, C / (D - p_n)), own interference-free gain) iff p_min <= p_max, D - p_n > 0 and p C / Rmax(p) <= a; else local iff T^l <= D and eL <= a; else skip (power 0).
+  - Constants are those of the centralised OpportunisticPaced fixed by F-18; not tuned.
+- Controls: LocalComputing in every regime.
+
+### 16.4 Metrics (validation seeds 2000-2099, 100 episodes per (regime, N))
+Per policy: success, mean latency of successful tasks, energy (A-34), fail-reason counts (decode/rate, deadline, compute, energy). Per (regime, N), paired percentile bootstrap 95% CI (10 000 resamples, RNG seed 0):
+- optimisation gap = bound - best centralised; information gap = best centralised - best decentralised (bests by mean success).
+- A (regime, N) is flagged "room for learning" iff the optimisation gap >= 5 pp and its CI lower bound > 0. Because the bounds drop co-channel interference, which grows with N, a flag is a necessary condition only; the decode-failure share of the best centralised heuristic is reported next to it.
+Output `results/c1_nsweep_<date>/` (per_episode.csv, summary.csv, gaps.csv, solver_flags.csv, manifest.json), from a clean commit, workers chosen so that >= 1 GB RAM stays free.
+
+### 16.5 Compact DRL runs (C2)
+- POS_MADDPG_NOMA and POS_MAPPO_NOMA (SIC), N = 8, training seeds 0, 1, 2, A-23 settings unchanged (20 000 episodes), on (i) `configs/lin2025_v1_2.yaml` and (ii) a new config `configs/lin2025_v3_2e_eta005_rho16.yaml` = `lin2025_v3_1_rho16.yaml` + `sensor_energy_budget_j: 0.009778703857` (0.05 E_ref). 12 runs, Colab, started by the HUMAN.
+- Evaluation after training, once: greedy (`explore = False`) on test seeds 5000-5099, with the regime's bound, centralised and decentralised heuristics and LocalComputing on the same seeds (paired). Output `results/c2_drl_eval_<date>/`. Learning curves: each run's `eval_log.csv` (validation seeds 2000-2019) plotted with the heuristics' and the bound's means on the same 20 seeds.
+- Reported whatever the outcome; no environment or heuristic is changed after seeing learned results (Rule 4).
+
+### 16.6 What this section cannot show
+That no learning method can exceed the heuristics (only that the bounds leave little room where flags are absent); anything about N > 32, K != 2 or other task laws; the true optimum where the bound relaxations (no interference, release 0, smallest offload energy) are loose.
+
+**Order.** Registration commit; test-first code (decentralised policies, solver limit, sweep script, C2 config, evaluation script, notebook section); full suite and ruff; code commit; C1 run from the clean commit; F-19. C2 needs a push (HUMAN approval) and Colab training by the HUMAN.
