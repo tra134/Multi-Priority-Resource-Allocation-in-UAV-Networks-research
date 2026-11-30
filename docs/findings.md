@@ -315,3 +315,24 @@ Fixed best heuristic (highest summed success): OpportunisticPaced(m = 1.5, k = 2
 Reading (plain): skipping expensive transmissions and keeping energy for later slots (OpportunisticPaced) raises the best heuristic by 5.4 pp at eta = 0.05 (0.576 -> 0.630) and keeps sensors active in about 90% of their usable slots. What is left between the best heuristic and the bound is 4.5-5.8 pp, and part of that comes from the bound's relaxations (no interference, release time 0, the smallest possible offload energy), so the real room for a learned policy is smaller still. The F-17 gap of 11.2 pp was mostly a weakness of the fixed BudgetPaced(2, 2). Together with F-16: across a CPU budget (env-v3.1) and an energy budget (env-v3.2e), simple informed heuristics stay within about 1-6 pp of an upper bound.
 
 Limits: calibration seeds only (no validation run, since no gate was registered); rho = 1.6 and N = 8 only; the heuristics are informed (they read the slot's tasks and channels), so a decentralised learner would be compared with a stronger reference than it can itself see; the grid of 24 variants was chosen before the run and its best values (m 1.1-2, k = 2) are inside the grid except m = 1.1 at eta = 0.03.
+
+## F-19 | 2026-11-30 | C1 N-sweep (spec Section 16): optimisation gap small in R-A and R-B at every N; flagged in R-C at every N; large information gap
+
+Source: `results/c1_nsweep_2026-11-30/` (commit e18d202, git_dirty false, 3 workers, 29 s; validation seeds 2000-2099, 100 episodes per (regime, N); sha256 `gaps.csv` 5ffa42aa01f9c84c, `summary.csv` 894c409f219851b8, `per_episode.csv` 92e1629f034d31b7, `solver_flags.csv` 20bdc43c6b94c0b0 (header only: every MILP solved to optimality)). Registration: spec Section 16 (b305e33). Stop rules not triggered. A first launch crashed before writing results (P-035, fixed in e18d202).
+
+Gaps in pp, paired 95% CI (bound = UB-0 for R-A/R-B, UB-H for R-C):
+
+| Regime | N | bound | best centralised | best decentralised | optimisation gap | information gap | room flag |
+|---|---|---|---|---|---|---|---|
+| R-A v1.2 | 8 / 16 / 24 / 32 | 0.976 / 0.975 / 0.975 / 0.975 | GreedyLocalOrOffload 0.976 / 0.969 / 0.964 / 0.955 | DecGreedy 0.971 / 0.961 / 0.954 / 0.945 | 0.04 / 0.63 / 1.10 / 2.03 | 0.43 / 0.80 / 0.98 / 1.00 | no |
+| R-B v3.1 rho 1.6 | 8 / 16 / 24 / 32 | 0.847 / 0.908 / 0.932 / 0.942 | InformedEDFGreedy 0.839 / 0.893 / 0.912 / 0.913 | DecGreedy 0.790 / 0.837 / 0.866 / 0.875 | 0.73 / 1.44 / 2.01 / 2.91 | 4.94 / 5.63 / 4.53 / 3.81 | no |
+| R-C v3.2e eta 0.05 | 8 / 16 / 24 / 32 | 0.687 / 0.705 / 0.714 / 0.714 | OpportunisticPaced(1.5, 2) 0.630 / 0.633 / 0.623 / 0.606 | DecOpportunisticPaced(1.5, 2) 0.524 / 0.548 / 0.542 / 0.504 | 5.71 [5.30, 6.13] / 7.17 [6.87, 7.46] / 9.11 [8.81, 9.41] / 10.88 [10.54, 11.22] | 10.58 / 8.53 / 8.14 / 10.12 | yes (all N) |
+
+(All CIs of the information gaps exclude 0; R-A/R-B optimisation-gap CIs are within +-0.25 pp of the point values.)
+
+Reading (plain):
+1. Without an energy budget (R-A, R-B) the best informed heuristic stays within 0.04-2.9 pp of the bound at every N up to 32, although four times as many sensors share the same 8 carriers at N = 32. No room-for-learning flag.
+2. With the tight energy budget (R-C) the optimisation gap grows with N, 5.7 -> 10.9 pp, and is flagged at every N (gap >= 5 pp, CI above 0). Whether this is room for a better policy or looseness of UB-H cannot be told from these numbers: UB-H ignores co-channel interference and uses the smallest possible offload energy, and the best heuristic's failures in R-C are almost all labelled "decode" (96-99.9%). That label also covers deliberate skips (power 0 -> no decoding), so the share mixes skips and real interference failures; this sweep does not separate them.
+3. The information gap (centralised minus decentralised heuristic) is 4-6 pp in R-B and 8-11 pp in R-C at every N: sensors that see only their own task and the previous-slot UAV load lose much more than an informed scheduler loses to the bound. This is the part a CTDE learner with local actors could in principle recover (C2 will measure it at N = 8).
+
+Limits: one budget level (eta = 0.05) and rho = 1.6; K = 2, M = 4; the decentralised heuristics are simple (no fallback UAV, constants not tuned); "decode" failures include skips; flags are necessary conditions only (spec 16.4).
