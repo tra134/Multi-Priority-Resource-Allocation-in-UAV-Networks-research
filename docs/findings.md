@@ -299,3 +299,19 @@ Selection (mechanical, design 11.5): admissible eta = {0.05} at both rho; chosen
 Reading (plain): the energy budget hurts energy-naive heuristics a lot (InformedEDFGreedy falls to 2.5-38% for eta <= 0.4, because local computing costs about 19.6 mJ and the budget runs out early), but a simple pacing heuristic that offloads at low power (BudgetPaced) stays within about 1-2 pp of the per-cycle bound for every eta >= 0.1. The reason is visible in the numbers: offloading at about twice the minimum power costs much less than local computing, so with a budget of 10% of the all-local energy or more, energy is almost never binding for a heuristic that avoids local computing. Only at eta = 0.05 (about 9.8 mJ per sensor per cycle, half of one local task) does the budget bind for offloads too, and there the gap is 11-12 pp. Whether that gap is real room for learning or a weakness of BudgetPaced's fixed constants (power margin 2, pacing factor 2) is not known: the constants were fixed before the run and not varied.
 
 Limits: calibration seeds only; one N; UB-H is a relaxation (no interference, release 0, smallest possible offload energy), so the true optimum lies between the best heuristic and UB-H. Energy failures of BudgetPaced/MyopicGreedy are rare (<= 0.16 per episode of 80 tasks; NOMA interference slows a transmission planned interference-free).
+
+## F-18 | 2026-11-30 | env-v3.2e robustness check: a stronger pacing heuristic closes most of the eta = 0.05 gap; no eta admissible, no gate registered
+
+Source: `results/v3_2e_robust_2026-11-30/` (commit 8e9500e, git_dirty false, 6 workers, 11.8 s; calibration seeds 1000-1099 only; rho = 1.6; sha256 `summary.csv` 039d8dca056175bc, `per_episode.csv` 7d84068e9d1c765f, `selection.json` e81facb2e557e389). Rules written before the run: extension design Section 12 (TE-125). Stop rule (no policy above UB-H in an episode) not triggered. 24 variants BudgetPaced(m, k) / OpportunisticPaced(m, k), m in {1.1, 1.5, 2, 3}, k in {1, 2, 4}, plus the F-17 heuristics.
+
+| eta | UB-H | best heuristic (success, active_slot_ratio) | gap (pp) | BudgetPaced(2, 2) of F-17 | MyopicGreedy |
+|---|---|---|---|---|---|
+| 0.03 | 0.4575 | OpportunisticPaced(1.1, 2): 0.4120 (0.90) | 4.55 | 0.3530 (0.45) | 0.2299 |
+| 0.05 | 0.6876 | OpportunisticPaced(1.5, 2): 0.6298 (0.92) | 5.79 | 0.5759 (0.71) | 0.3888 |
+| 0.07 | 0.8088 | OpportunisticPaced(2, 2): 0.7581 (0.96) | 5.06 | 0.7442 (0.91) | 0.4865 |
+
+Fixed best heuristic (highest summed success): OpportunisticPaced(m = 1.5, k = 2). **Selection (design 12.4): no eta admissible (every gap < 7 pp); no primary eta; no gate registered.** By the rule written before the run, option (c) follows (HUMAN, 2026-11-30: (c) if the strongest heuristic leaves no room).
+
+Reading (plain): skipping expensive transmissions and keeping energy for later slots (OpportunisticPaced) raises the best heuristic by 5.4 pp at eta = 0.05 (0.576 -> 0.630) and keeps sensors active in about 90% of their usable slots. What is left between the best heuristic and the bound is 4.5-5.8 pp, and part of that comes from the bound's relaxations (no interference, release time 0, the smallest possible offload energy), so the real room for a learned policy is smaller still. The F-17 gap of 11.2 pp was mostly a weakness of the fixed BudgetPaced(2, 2). Together with F-16: across a CPU budget (env-v3.1) and an energy budget (env-v3.2e), simple informed heuristics stay within about 1-6 pp of an upper bound.
+
+Limits: calibration seeds only (no validation run, since no gate was registered); rho = 1.6 and N = 8 only; the heuristics are informed (they read the slot's tasks and channels), so a decentralised learner would be compared with a stronger reference than it can itself see; the grid of 24 variants was chosen before the run and its best values (m 1.1-2, k = 2) are inside the grid except m = 1.1 at eta = 0.03.
