@@ -277,3 +277,25 @@ Descriptive only (NOT registered, computed after seeing the gate; same paired bo
 Reading (plain): adding a UAV CPU budget makes the naive full-offload heuristic fall (0.877 -> 0.674 as rho goes 0.8 -> 2.0), but a simple greedy that sees the slot's tasks schedules almost as well as the exact per-slot optimum of a relaxed problem (within 1 pp), and even the decentralised GreedyLocalOrOffload stays within 2-3.4 pp. In env-v3.1, as registered, there is almost no room for a learned allocation policy to beat simple scheduling. A likely structural reason (not tested): slots are independent (one task per sensor per slot, queues empty at every slot start, batteries never bind), so each slot is a small one-shot scheduling problem that greedy EDF solves nearly optimally; nothing a policy does now affects later slots.
 
 Limits: UB-0 is a relaxation (no interference, zero transmission time), so the true optimum is between the informed heuristic and UB-0; the gap could only be smaller. Only N = 8, POS, SIC, v1.2 base. The descriptive decentralised gaps were not pre-registered and do not change the gate. Priority classes (env-v3.2) were not tested; their analytic estimate (extension design 4.3) used equal CPU sharing, not EDF, and may not carry over.
+
+## F-17 | 2026-11-30 | env-v3.2e (E-4 energy budget) eta exploration: room only at the smallest budget (exploratory calibration)
+
+Source: `results/v3_2e_explore_eta_2026-11-30/` (commit 7082fb9, git_dirty false, 12 workers, 15.8 s; calibration seeds 1000-1099 only; sha256 `summary.csv` a7a80ba500c761c2, `per_episode.csv` f2bde61c98df9735, `selection.json` fd06bb439829cc05). Protocol and selection rule written before the run (extension design 11.5, TE-123). Cbar = 0.7975 Mbit, E_ref = 0.1956 J per cycle (all-local energy). Stop rule (no policy above UB-H in an episode) not triggered. This is exploratory calibration with non-learning policies, not a gate.
+
+Success rate, rho = 1.6 (rho = 1.2 in the artifact, same pattern):
+
+| eta | UB-H | BudgetPaced | MyopicGreedy | InformedEDFGreedy | NearestUAVFullPower | gap (pp) |
+|---|---|---|---|---|---|---|
+| 0.05 | 0.688 | 0.576 | 0.389 | 0.025 | 0.264 | 11.2 |
+| 0.10 | 0.833 | 0.811 | 0.452 | 0.068 | 0.562 | 2.2 |
+| 0.20 | 0.835 | 0.819 | 0.555 | 0.174 | 0.724 | 1.7 |
+| 0.40 | 0.835 | 0.820 | 0.717 | 0.383 | 0.738 | 1.5 |
+| 1.00 | 0.835 | 0.821 | 0.827 | 0.821 | 0.738 | 0.9 |
+
+(gap = UB-H minus the best of BudgetPaced, MyopicGreedy, InformedEDFGreedy, GreedyLocalOrOffload.) rho = 1.2: gap 11.9 pp at eta = 0.05, 0.7-1.5 pp for eta >= 0.1.
+
+Selection (mechanical, design 11.5): admissible eta = {0.05} at both rho; chosen rho = 1.6 (tie rule), chosen set = {0.05}.
+
+Reading (plain): the energy budget hurts energy-naive heuristics a lot (InformedEDFGreedy falls to 2.5-38% for eta <= 0.4, because local computing costs about 19.6 mJ and the budget runs out early), but a simple pacing heuristic that offloads at low power (BudgetPaced) stays within about 1-2 pp of the per-cycle bound for every eta >= 0.1. The reason is visible in the numbers: offloading at about twice the minimum power costs much less than local computing, so with a budget of 10% of the all-local energy or more, energy is almost never binding for a heuristic that avoids local computing. Only at eta = 0.05 (about 9.8 mJ per sensor per cycle, half of one local task) does the budget bind for offloads too, and there the gap is 11-12 pp. Whether that gap is real room for learning or a weakness of BudgetPaced's fixed constants (power margin 2, pacing factor 2) is not known: the constants were fixed before the run and not varied.
+
+Limits: calibration seeds only; one N; UB-H is a relaxation (no interference, release 0, smallest possible offload energy), so the true optimum lies between the best heuristic and UB-H. Energy failures of BudgetPaced/MyopicGreedy are rare (<= 0.16 per episode of 80 tasks; NOMA interference slows a transmission planned interference-free).
