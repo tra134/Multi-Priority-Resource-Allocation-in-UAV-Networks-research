@@ -23,6 +23,9 @@ from uavmec.env.s3_variants import (
 from uavmec.env.types import SensorAction
 from uavmec.eval.runner import run_episode
 
+# v1.x snapshots exist only for the four original policies (env-v3.1 policies need uav_compute_hz)
+V1_POLICIES = ("GreedyLocalOrOffload", "LocalComputing", "NearestUAVFullPower", "RandomPolicy")
+
 ROOT = Path(__file__).resolve().parents[1]
 REF = json.loads((ROOT / "tests" / "data" / "v1_reference_s3.json").read_text())
 SEEDS = range(2000, 2005)
@@ -64,7 +67,7 @@ def test_default_env_has_no_variant():
 
 # ------------------------------------------------- V0 == v1.0 (regression)
 @pytest.mark.parametrize("n", [2, 8, 12])
-@pytest.mark.parametrize("policy", sorted(POLICIES))
+@pytest.mark.parametrize("policy", sorted(V1_POLICIES))
 def test_v0_and_default_match_frozen_v1_reference(policy, n):
     ref = REF[f"{policy}|{n}"]
     for variant in (None, variants()["V0"]):

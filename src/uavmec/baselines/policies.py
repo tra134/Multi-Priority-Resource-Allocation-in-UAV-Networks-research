@@ -9,6 +9,7 @@ from __future__ import annotations
 import numpy as np
 
 from uavmec.env.types import SensorAction
+from uavmec.env.uav_compute import edf_schedule
 
 
 def _n_uavs(env) -> int:
@@ -123,6 +124,84 @@ class GreedyLocalOrOffload(Policy):
         return [SensorAction(0, 0, 0.0, 0.0) if local[n] else off[n] for n in range(len(nearest))]
 
 
+def _local_ok(env) -> np.ndarray:
+    c_cyc = _cfg(env, "c_cyc", "cycles_per_bit")
+    f_n = _cfg(env, "f_sensor_hz", "sensor_cpu_hz", "F_n", "f_n", "sensor_cpu")
+    return np.asarray(env.task_sizes) * c_cyc / f_n <= np.asarray(env.task_deadlines)
+
+
+class LoadAwareGreedy(Policy):
+    """env-v3.1 (docs/lin2025_spec.md 15.3), decentralised: local if T^l <= D_n, else the UAV with the lowest
+    arrivals_k / N + missed_k + d_nk / d_diag (A-49 features of the previous slot; missed_k is the A-49 fraction
+    missed / max(1, arrivals); ties to the lower k). Subcarrier = own index mod M, full power and bandwidth.
+    Uses only the own task, the own distances and the A-49 load features. Needs uav_compute_hz."""
+
+    name = "LoadAwareGreedy"
+
+    def act(self, env, obs, rng):
+        if env.cfg.uav_compute_hz is None:
+            raise ValueError("LoadAwareGreedy needs env-v3.1 (uav_compute_hz)")
+        n_s, m = len(obs), _n_sub(env)
+        arr = np.asarray(env.prev_uav_arrivals, dtype=float)  # A-49
+        miss = np.asarray(env.prev_uav_missed, dtype=float) / np.maximum(1.0, arr)  # A-49
+        d = np.linalg.norm(np.asarray(env.sensor_pos)[:, None, :] - np.asarray(env.uav_pos)[None, :, :], axis=2)
+        d_diag = env.cfg.area_m * np.sqrt(2.0)
+        local = _local_ok(env)
+        acts = []
+        for n in range(n_s):
+            if local[n]:
+                acts.append(SensorAction(0, 0, 0.0, 0.0))
+            else:
+                k = int(np.argmin(arr / n_s + miss + d[n] / d_diag))  # argmin: lower k on ties
+                acts.append(SensorAction(k + 1, n % m, 1.0, 1.0))
+        return acts
+
+
+class InformedEDFGreedy(Policy):
+    """env-v3.1 (docs/lin2025_spec.md 15.3), INFORMED centralised reference: reads the global state.
+
+    Locally feasible tasks stay local. The others, in EDF order (D_n, n), are tentatively added to each UAV with
+    arrival t_nk = C_n / Rmax_nk (full power and carrier, interference ignored) and the A-47 schedule of that UAV
+    is simulated; the task goes to the UAV where it and all accepted tasks finish on time, with the earlier
+    completion; otherwise it stays local (and fails). Subcarrier = the least used on that UAV so far."""
+
+    name = "InformedEDFGreedy"
+
+    def act(self, env, obs, rng):
+        cfg = env.cfg
+        if cfg.uav_compute_hz is None:
+            raise ValueError("InformedEDFGreedy needs env-v3.1 (uav_compute_hz)")
+        n_s, k_n, m = len(obs), _n_uavs(env), _n_sub(env)
+        c, d = np.asarray(env.task_sizes, float), np.asarray(env.task_deadlines, float)
+        g = np.asarray(env.channel_gain, float)
+        rmax = cfg.subcarrier_bw_hz * np.log2(1.0 + g * cfg.p_max_w / cfg.noise_w)
+        proc = c * cfg.c_cyc / cfg.uav_compute_hz
+        local = _local_ok(env)
+        accepted: list[list[int]] = [[] for _ in range(k_n)]
+        arrival = c[:, None] / rmax
+        sub_use = np.zeros((k_n, m), dtype=int)
+        acts = [SensorAction(0, 0, 0.0, 0.0) for _ in range(n_s)]
+        for n in sorted((i for i in range(n_s) if not local[i]), key=lambda i: (d[i], i)):
+            best = None  # (completion, k)
+            for k in range(k_n):
+                if rmax[n, k] < cfg.rate_req_bps:
+                    continue
+                ids = accepted[k] + [n]
+                comp, served = edf_schedule(arrival[ids, k], proc[ids], d[ids])
+                if served.all() and (best is None or comp[-1] < best[0]):
+                    best = (float(comp[-1]), k)
+            if best is None:
+                continue
+            k = best[1]
+            sub = int(np.argmin(sub_use[k]))  # least used, lower m on ties
+            sub_use[k, sub] += 1
+            accepted[k].append(n)
+            acts[n] = SensorAction(k + 1, sub, 1.0, 1.0)
+        return acts
+
+
 POLICIES = {
-    c.name: c for c in (LocalComputing, RandomPolicy, NearestUAVFullPower, GreedyLocalOrOffload)
+    c.name: c for c in (
+        LocalComputing, RandomPolicy, NearestUAVFullPower, GreedyLocalOrOffload, LoadAwareGreedy, InformedEDFGreedy,
+    )
 }

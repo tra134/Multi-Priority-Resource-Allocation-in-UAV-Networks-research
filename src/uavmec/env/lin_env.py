@@ -12,6 +12,7 @@ from uavmec.env.noma import noma_links
 from uavmec.env.s3_variants import S3Variant, allocate_bandwidth, as_variant, s3_offload_links
 from uavmec.env.tasks import sample_tasks
 from uavmec.env.types import SensorAction, TaskOutcome
+from uavmec.env.uav_compute import edf_schedule
 
 # Observation normalization constants (so features are roughly in [0, 1]).
 _TASK_NORM_BITS = 1.5e6  # largest task size C_n (P: Table 1)
@@ -62,14 +63,22 @@ class LinMECEnv:
         if s3_variant is not None and cfg.extra_link_loss_db != 0.0:  # A-44
             # the S-3 channel path would apply its own gain rules on top of A-44 silently
             raise ValueError("s3_variant cannot be combined with extra_link_loss_db != 0 (A-44)")
+        if s3_variant is not None and (cfg.uav_compute_hz is not None or cfg.uav_load_obs):  # A-46, A-49
+            # the S-3 path has its own UAV compute model (UAV-cb) and would clash with the A-47 queue
+            raise ValueError("s3_variant cannot be combined with uav_compute_hz or uav_load_obs (env-v3.1)")
         self.cfg = cfg
         self.sic = sic
         self.mode = mode
         self.s3 = as_variant(s3_variant)  # S-3 sensitivity variant; None = v1.0 (default)
         self.n_agents = cfg.n_sensors
         # own S_n = (x, y, E, C, D) plus S_k = (x, y, H, B_k, E_k) of every UAV
-        self.obs_dim = 5 + 5 * cfg.n_uavs
-        self.state_dim = 5 * cfg.n_sensors + 5 * cfg.n_uavs
+        # A-49: two load features per UAV block when uav_load_obs (default off: v1.x dimensions)
+        self._uav_feat = 7 if cfg.uav_load_obs else 5
+        self.obs_dim = 5 + self._uav_feat * cfg.n_uavs
+        self.state_dim = 5 * cfg.n_sensors + self._uav_feat * cfg.n_uavs
+        self.prev_uav_arrivals = np.zeros(cfg.n_uavs)  # A-49: tasks that entered each UAV queue last slot
+        self.prev_uav_missed = np.zeros(cfg.n_uavs)  # A-49: queued tasks dropped or late last slot
+        self.uav_busy_s = np.zeros(cfg.n_uavs)  # A-47: CPU busy time of the last slot (metric only)
         self._rng = np.random.default_rng(0)
         self.t = 0
         self.sensor_pos = np.zeros((cfg.n_sensors, 2))
@@ -124,6 +133,13 @@ class LinMECEnv:
             ],
             axis=1,
         )
+        if self.cfg.uav_load_obs:  # A-49: previous-slot load of each UAV (zeros in the first slot)
+            load = np.stack(
+                [self.prev_uav_arrivals / cfg.n_sensors,
+                 self.prev_uav_missed / np.maximum(1.0, self.prev_uav_arrivals)],
+                axis=1,
+            )
+            uavs = np.concatenate([uavs, load], axis=1)
         self._sensors_feat, self._uavs_feat = sensors, uavs
         return np.concatenate([sensors.ravel(), uavs.ravel()]).astype(np.float32)
 
@@ -136,12 +152,44 @@ class LinMECEnv:
         ]
         return obs, state
 
+    def _uav_queues(self, outcomes: list[TaskOutcome | None]) -> None:
+        """A-46, A-47: run the EDF queue of every UAV on the offloaded tasks whose communication succeeded.
+
+        Tasks failing decode/rate, deadline or energy never enter the queue and keep their reason. A queued task
+        that is dropped by the discard rule gets reason "compute". Latency of a served task = completion time.
+        """
+        cfg = self.cfg
+        arrivals = np.zeros(cfg.n_uavs)
+        missed = np.zeros(cfg.n_uavs)
+        busy = np.zeros(cfg.n_uavs)
+        for k in range(cfg.n_uavs):
+            ids = [n for n, o in enumerate(outcomes) if o.mode == "offload" and o.uav == k and o.success]
+            if not ids:
+                continue
+            arr = np.array([outcomes[n].latency_s for n in ids])  # a_n = T0_n
+            proc = np.array([outcomes[n].size_bits * cfg.c_cyc / cfg.uav_compute_hz for n in ids])
+            ddl = np.array([outcomes[n].deadline_s for n in ids])
+            comp, served = edf_schedule(arr, proc, ddl)
+            arrivals[k] = len(ids)
+            busy[k] = float(proc[served].sum())
+            for j, n in enumerate(ids):
+                o = outcomes[n]
+                if served[j]:
+                    o.latency_s = float(comp[j])
+                else:
+                    o.success, o.fail_reason = False, "compute"
+                    missed[k] += 1
+        self.prev_uav_arrivals, self.prev_uav_missed, self.uav_busy_s = arrivals, missed, busy
+
     # ---------------------------------------------------------------------- API
     def reset(self, seed: int | None = None) -> tuple[list[np.ndarray], dict]:
         """Start a new episode. Same seed gives the same trajectory."""
         cfg = self.cfg
         self._rng = np.random.default_rng(seed)
         self.t = 0
+        self.prev_uav_arrivals = np.zeros(cfg.n_uavs)  # A-49
+        self.prev_uav_missed = np.zeros(cfg.n_uavs)
+        self.uav_busy_s = np.zeros(cfg.n_uavs)
         self.sensor_pos = self._rng.uniform(0.0, cfg.area_m, size=(cfg.n_sensors, 2))
         self.uav_pos = self._sample_uav_positions()
         lo, hi = cfg.sensor_battery_j
@@ -240,6 +288,9 @@ class LinMECEnv:
                     bits, ddl, "offload", int(uav_idx[i]), int(sub_idx[i]), float(sinr[i]), r,
                     bool(decoded[i]), lat, spent[n], reason is None, reason,
                 )
+
+        if cfg.uav_compute_hz is not None:  # A-46, A-47
+            self._uav_queues(outcomes)
 
         rewards = np.array(
             [cfg.reward_success if o.success else cfg.reward_fail for o in outcomes], dtype=float

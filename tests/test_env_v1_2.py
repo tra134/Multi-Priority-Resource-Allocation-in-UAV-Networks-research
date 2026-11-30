@@ -16,6 +16,9 @@ from uavmec.env.s3_variants import load_s3_variants
 from uavmec.env.types import SensorAction
 from uavmec.eval.runner import run_episode
 
+# v1.x snapshots exist only for the four original policies (env-v3.1 policies need uav_compute_hz)
+V1_POLICIES = ("GreedyLocalOrOffload", "LocalComputing", "NearestUAVFullPower", "RandomPolicy")
+
 ROOT = Path(__file__).resolve().parents[1]
 V10 = ROOT / "configs" / "lin2025.yaml"
 V12 = ROOT / "configs" / "lin2025_v1_2.yaml"
@@ -91,7 +94,7 @@ def test_env_gain_and_step_use_loss():
 
 # ------------------------------------------- check 1 and 3: v1.0 frozen, Local identical
 @pytest.mark.parametrize("n", [2, 8, 12])
-@pytest.mark.parametrize("policy", sorted(POLICIES))
+@pytest.mark.parametrize("policy", sorted(V1_POLICIES))
 def test_check1_v1_0_matches_frozen_reference(policy, n):
     assert_rows_equal(REF[f"{policy}|{n}"], episodes(V10, policy, n), (policy, n))
 

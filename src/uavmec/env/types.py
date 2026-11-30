@@ -25,7 +25,7 @@ class SensorAction:
 class TaskOutcome:
     """What happened to one sensor's task in one slot.
 
-    fail_reason is one of "deadline", "energy", "rate", "decode", or None on success.
+    fail_reason is one of "deadline", "energy", "rate", "decode", "compute" (A-47), or None on success.
     """
 
     size_bits: float

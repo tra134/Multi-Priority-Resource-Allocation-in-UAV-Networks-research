@@ -52,6 +52,10 @@ class LinConfig:
     bandwidth_sharing: str = "independent"
     # A-44 (lin-env-v1.2): uniform extra loss (dB) on every sensor-UAV link. 0.0 = v1.0, bit-identical.
     extra_link_loss_db: float = 0.0
+    # A-46 (env-v3.1, docs/lin2025_spec.md Section 15): CPU rate f_c (cycles/s) of every UAV. None = v1.x, bit-identical.
+    uav_compute_hz: float | None = None
+    # A-49 (env-v3.1): append previous-slot (arrivals_k / N, missed_k / max(1, arrivals_k)) to every UAV block.
+    uav_load_obs: bool = False
 
     def __post_init__(self) -> None:
         _validate(self)
@@ -91,6 +95,10 @@ def _validate(c: LinConfig) -> None:
         raise ValueError("reward_success must be larger than reward_fail")
     if not math.isfinite(c.extra_link_loss_db):  # A-44
         raise ValueError(f"extra_link_loss_db must be finite, got {c.extra_link_loss_db!r}")
+    if c.uav_compute_hz is not None and not (math.isfinite(c.uav_compute_hz) and c.uav_compute_hz > 0):  # A-46
+        raise ValueError(f"uav_compute_hz must be None or finite > 0, got {c.uav_compute_hz!r}")
+    if c.uav_load_obs and c.uav_compute_hz is None:  # A-49 needs A-46
+        raise ValueError("uav_load_obs requires uav_compute_hz")
     if c.bandwidth_sharing not in BANDWIDTH_SHARING:
         raise ValueError(f"bandwidth_sharing must be one of {BANDWIDTH_SHARING}, got {c.bandwidth_sharing!r}")
 

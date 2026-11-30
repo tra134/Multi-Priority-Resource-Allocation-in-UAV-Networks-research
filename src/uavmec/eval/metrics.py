@@ -17,7 +17,7 @@ import numpy as np
 
 from uavmec.env.types import TaskOutcome
 
-FAIL_REASONS = ("deadline", "energy", "rate", "decode")
+FAIL_REASONS = ("deadline", "energy", "rate", "decode", "compute")  # "compute": A-47 (env-v3.1)
 
 
 def summarize_outcomes(slots: Sequence[Sequence[TaskOutcome]]) -> dict:

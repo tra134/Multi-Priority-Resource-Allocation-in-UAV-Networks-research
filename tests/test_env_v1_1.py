@@ -20,6 +20,9 @@ from uavmec.env.s3_variants import load_s3_variants
 from uavmec.env.types import SensorAction
 from uavmec.eval.runner import run_episode
 
+# v1.x snapshots exist only for the four original policies (env-v3.1 policies need uav_compute_hz)
+V1_POLICIES = ("GreedyLocalOrOffload", "LocalComputing", "NearestUAVFullPower", "RandomPolicy")
+
 ROOT = Path(__file__).resolve().parents[1]
 V10 = ROOT / "configs" / "lin2025.yaml"
 V11 = ROOT / "configs" / "lin2025_v1_1.yaml"
@@ -68,14 +71,14 @@ def test_v1_1_config_differs_from_v1_0_only_in_bandwidth_sharing():
 
 # ------------------------------------------------- check 1: v1.0 unchanged
 @pytest.mark.parametrize("n", [2, 8, 12])
-@pytest.mark.parametrize("policy", sorted(POLICIES))
+@pytest.mark.parametrize("policy", sorted(V1_POLICIES))
 def test_check1_v1_0_matches_frozen_reference(policy, n):
     assert_rows_equal(REF[f"{policy}|{n}"], episodes_v10(policy, n), (policy, n))
 
 
 # ------------------------------------ check 2: v1.1 == S-3 N1-prop per episode
 @pytest.mark.parametrize("n", [2, 8, 12])
-@pytest.mark.parametrize("policy", sorted(POLICIES))
+@pytest.mark.parametrize("policy", sorted(V1_POLICIES))
 def test_check2_v1_1_equals_s3_n1_prop(policy, n):
     n1prop = load_s3_variants(ROOT / "configs" / "s3_variants.yaml")["N1-prop"]
     assert_rows_equal(episodes_v10(policy, n, n1prop), episodes_v11(policy, n), (policy, n))
