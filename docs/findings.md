@@ -336,3 +336,24 @@ Reading (plain):
 3. The information gap (centralised minus decentralised heuristic) is 4-6 pp in R-B and 8-11 pp in R-C at every N: sensors that see only their own task and the previous-slot UAV load lose much more than an informed scheduler loses to the bound. This is the part a CTDE learner with local actors could in principle recover (C2 will measure it at N = 8).
 
 Limits: one budget level (eta = 0.05) and rho = 1.6; K = 2, M = 4; the decentralised heuristics are simple (no fallback UAV, constants not tuned); "decode" failures include skips; flags are necessary conditions only (spec 16.4).
+
+## F-20 | 2026-11-30 | R-C failure split (spec 16.7): the flagged gap is not interference; the best heuristic's failures are deliberate skips
+
+Source: `results/c1_rc_failures_2026-11-30/` (commit 91e2170, git_dirty false, 12 workers, 4.4 s; validation seeds 2000-2099; sha256 `summary.csv` 6b70c5549e43a768, `ratio.csv` b769d60fc7dc5016, `per_episode.csv` c0e92ac6f57785cd). Stop rule: every success count equals `results/c1_nsweep_2026-11-30/per_episode.csv` (passed). Two failed launches before (P-037, nothing written).
+
+Failures per episode of the best centralised heuristic OpportunisticPaced(1.5, 2) (N H tasks per episode):
+
+| N | successes | skip | interference | weak link | compute | energy | gap to UB-H (tasks) | r |
+|---|---|---|---|---|---|---|---|---|
+| 8 | 50.4 | 29.6 | 0.00 | 0 | 0.03 | 0.00 | 4.6 | 0.00 |
+| 16 | 101.3 | 58.0 | 0.00 | 0 | 0.52 | 0.25 | 11.5 | 0.00 |
+| 24 | 149.6 | 88.2 | 0.00 | 0 | 1.30 | 0.93 | 21.9 | 0.00 |
+| 32 | 193.8 | 121.8 | 0.00 | 0 | 2.57 | 1.90 | 34.8 | 0.00 |
+
+Other policies: interference failures at most 3.4 per episode (DecOpportunisticPaced, N = 32) and 2.0 (MyopicGreedy, N = 32); zero weak-link failures everywhere; DecOpportunisticPaced has 6.8-15.9 compute failures per episode (it cannot see the other sensors' load).
+
+**Reading rule (registered): r = 0 at every N -> "the flagged gap is mostly not interference (skips/pacing choices leave room)".**
+
+Reading (plain): every "decode" failure of the best heuristic in F-19 was a deliberate skip to save energy, not a transmission lost to co-channel interference. So UB-H's neglect of interference is not what makes the R-C gap; the gap sits in which tasks to serve with the scarce energy. Two other relaxations of UB-H remain possible sources of looseness and are not measured here: the offload energy floor (p_min exactly at the deadline-limited rate, while a real schedule needs slack for queueing) and the common release time 0. The gap is therefore room that a better energy-allocation policy could use, up to these two relaxations.
+
+Limits: one budget (eta = 0.05), rho = 1.6; the interference test is "would the same transmission have met R_0 and T^0 <= D alone on its carrier"; skips include tasks the heuristic could not have served at all within its pacing rule.
