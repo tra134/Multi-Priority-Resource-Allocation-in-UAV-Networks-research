@@ -575,3 +575,12 @@ Output `results/c1_nsweep_<date>/` (per_episode.csv, summary.csv, gaps.csv, solv
 That no learning method can exceed the heuristics (only that the bounds leave little room where flags are absent); anything about N > 32, K != 2 or other task laws; the true optimum where the bound relaxations (no interference, release 0, smallest offload energy) are loose.
 
 **Order.** Registration commit; test-first code (decentralised policies, solver limit, sweep script, C2 config, evaluation script, notebook section); full suite and ruff; code commit; C1 run from the clean commit; F-19. C2 needs a push (HUMAN approval) and Colab training by the HUMAN.
+
+### 16.7 Descriptive follow-up: what the R-C failures are (registered 2026-11-30, before any code or run; HUMAN approval 2026-11-30)
+
+Why: F-19 flags R-C at every N, but the registered decode-failure share mixes deliberate skips (power 0) with transmission failures, so it cannot tell bound looseness (UB-H ignores interference) from policy choices.
+- Same regime, N in {8, 16, 24, 32}, validation seeds 2000-2099, policies: OpportunisticPaced(1.5, 2), BudgetPaced(2, 2), MyopicGreedy, DecOpportunisticPaced(1.5, 2). Same task streams as `results/c1_nsweep_2026-11-30/` (the success counts must equal that artifact per episode; otherwise stop and report).
+- Each failed task gets one class: **skip** (offload chosen with power 0); **interference** (offload with power > 0 failing for decode/rate or deadline, that would have met R_0 and its transmission deadline T^0 <= D alone on its carrier with the same power and bandwidth fraction); **weak link** (same failure but it would fail alone too); **compute** (label "compute"); **local fail** (local, deadline); **energy** (label "energy").
+- Per (policy, N): mean count of each class per episode. For the best centralised heuristic: `gap_tasks` = (UB-H - best) N H per episode (from F-19) and `r = interference / gap_tasks`.
+- Reading rule (fixed now): r >= 0.5 -> "the flagged gap is mostly interference failures that UB-H does not model (bound looseness is the leading explanation)"; r < 0.5 -> "the flagged gap is mostly not interference (skips/pacing choices leave room)". Descriptive only; no flag is changed.
+- Output `results/c1_rc_failures_<date>/` (per_episode.csv, summary.csv, manifest.json), from a clean commit.
