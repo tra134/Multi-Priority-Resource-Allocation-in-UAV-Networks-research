@@ -443,7 +443,8 @@ class DecOpportunisticPaced(Policy):
             proc = c * cfg.c_cyc / cfg.uav_compute_hz
             if d - proc > 0:
                 r_req = max(cfg.rate_req_bps, c / (d - proc))
-                p_min = (2.0 ** (r_req / cfg.subcarrier_bw_hz) - 1.0) * cfg.noise_w / g[k]
+                with np.errstate(over="ignore"):  # P-035: huge R_req -> p_min = inf (not offloadable)
+                    p_min = (float(np.exp2(np.float64(r_req) / cfg.subcarrier_bw_hz)) - 1.0) * cfg.noise_w / g[k]
                 if p_min <= cfg.p_max_w:
                     p = min(cfg.p_max_w, self.margin * p_min)
                     e_off = p * c / float(_alone_rate(env, g[k], p))

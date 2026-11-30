@@ -155,3 +155,20 @@ def test_dec_opp_paced_never_plans_more_than_battery():
         for _ in range(env.cfg.n_slots):
             obs, _, _, _, info = env.step(p.act(env, obs, np.random.default_rng(0)))
             assert all(o.fail_reason != "energy" or o.mode == "offload" for o in info["outcomes"])
+
+
+def test_dec_opportunistic_tiny_slack_no_overflow():
+    """P-035: D - p_n tiny but positive made 2 ** (R_req / B) overflow (Python float pow raised OverflowError)."""
+    import numpy as np
+
+    from uavmec.baselines.policies import DecOpportunisticPaced
+    from uavmec.config import load_config
+    from uavmec.env.lin_env import LinMECEnv
+
+    cfg = load_config("configs/lin2025_v3_2e_eta005_rho16.yaml")
+    env = LinMECEnv(cfg, sic=True, mode="POS")
+    obs, _ = env.reset(seed=2000)
+    proc = env.task_sizes[0] * cfg.c_cyc / cfg.uav_compute_hz
+    env.task_deadlines[0] = proc + 1e-12  # slack 1 ps: R_req ~ C / 1e-12, far beyond any rate
+    acts = DecOpportunisticPaced().act(env, obs, np.random.default_rng(0))
+    assert acts[0].power_frac == 0.0 or acts[0].target == 0  # not offloaded
