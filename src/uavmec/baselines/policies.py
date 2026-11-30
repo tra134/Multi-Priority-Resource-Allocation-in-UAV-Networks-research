@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from uavmec.env.channel import channel_gain
 from uavmec.env.energy import local_energy_required
 from uavmec.env.types import SensorAction
 from uavmec.env.uav_compute import edf_schedule
@@ -360,9 +361,105 @@ class OpportunisticPaced(BudgetPaced):
     gate_offload = True
 
 
+# ---------------------------------------------------------------------------------------------------------------
+# Decentralised policies (docs/lin2025_spec.md Section 16.3). Information boundary: sensor n reads ONLY its own row
+# of env.sensor_pos, env.task_sizes[n], env.task_deadlines[n], env.battery[n], env.t, env.uav_pos,
+# env.prev_uav_arrivals / env.prev_uav_missed (only if cfg.uav_load_obs), and cfg constants. The own channel gain is
+# recomputed from positions with the A-1/A-44 law (env.channel_gain is NOT read). The S-3 sensitivity variants
+# (env.s3) change the gain and are not supported here (a decentralised sensor would have to know the variant).
+# ---------------------------------------------------------------------------------------------------------------
+
+def _own_gain(env, n: int) -> np.ndarray:
+    """(K,) power gains of sensor n from its own position and the UAV positions (A-1, A-44)."""
+    cfg = env.cfg
+    return channel_gain(np.asarray(env.sensor_pos)[n:n + 1], np.asarray(env.uav_pos), cfg.uav_height_m, cfg.beta0,
+                        cfg.extra_link_loss_db)[0]
+
+
+def _dec_target(env, n: int) -> int:
+    """UAV k* = argmin_k [d_nk / d_diag + (arrivals_k / N + missed_k if cfg.uav_load_obs)], ties to the lower k.
+    d_nk is the horizontal distance between the own position and UAV k (as LoadAwareGreedy)."""
+    cfg = env.cfg
+    d = np.linalg.norm(np.asarray(env.sensor_pos)[n][None, :] - np.asarray(env.uav_pos), axis=1)
+    score = d / (cfg.area_m * np.sqrt(2.0))
+    if cfg.uav_load_obs:  # A-49: previous-slot arrivals_k / N and the miss fraction missed_k / max(1, arrivals_k)
+        arr = np.asarray(env.prev_uav_arrivals, dtype=float)
+        score = score + arr / cfg.n_sensors + np.asarray(env.prev_uav_missed, dtype=float) / np.maximum(1.0, arr)
+    return int(np.argmin(score))
+
+
+class DecGreedy(Policy):
+    """Spec 16.3, decentralised, all regimes: local if T^l <= D; otherwise offload to
+    k* = argmin_k [d_nk / d_diag + (arrivals_k / N + missed_k when the A-49 features exist)] (ties to the lower k),
+    subcarrier n mod M, full power and bandwidth. Readings: missed_k is the A-49 miss fraction (as LoadAwareGreedy);
+    d_nk is the horizontal sensor-UAV distance; d_diag = area diagonal. No energy or UAV-compute knowledge, so it
+    works in v1.2 (uav_compute_hz None) and v3.x alike."""
+
+    name = "DecGreedy"
+
+    def act(self, env, obs, rng):
+        cfg, m = env.cfg, _n_sub(env)
+        acts = []
+        for n in range(len(obs)):
+            if float(env.task_sizes[n]) * cfg.c_cyc / cfg.f_sensor_hz <= float(env.task_deadlines[n]):
+                acts.append(SensorAction(0, 0, 0.0, 0.0))
+            else:
+                k = _dec_target(env, n)
+                acts.append(SensorAction(k + 1, n % m, 1.0, 1.0))
+        return acts
+
+
+class DecOpportunisticPaced(Policy):
+    """Spec 16.3, decentralised version of OpportunisticPaced(m, k), regime R-C (needs uav_compute_hz and
+    sensor_energy_budget_j). Sensor n, with allowance a = k E_n / (H - t) (t 0-based, H - t >= 1):
+      k* as in DecGreedy; proc p_n = C c_cyc / uav_compute_hz; if D - p_n > 0: R_req = max(R_0, C / (D - p_n)),
+      p_min = (2^(R_req / B_m) - 1) sigma^2 / g_nk* (own gain, recomputed). If p_min <= p_max: p = min(p_max, m p_min),
+      energy e = p C / Rmax(p) with Rmax(p) = B_m log2(1 + g p / sigma^2) (interference-free). Offload to k* at
+      power_frac p / p_max iff e <= a (and e <= E_n, as the centralised variant: a can exceed E_n in the last
+      slot) - subcarrier n mod M, full bandwidth. Else local iff T^l <= D and eL <= a. Else skip (power 0, the
+      task fails and no energy is spent). No other UAV is tried when k* cannot take the task (no fallback).
+    Constants (m = 1.5, k = 2) are those fixed by F-18; not tuned."""
+
+    name = "DecOpportunisticPaced"
+
+    def __init__(self, margin: float = 1.5, pacing: float = 2.0):
+        if not (margin >= 1.0 and pacing > 0.0):
+            raise ValueError("margin must be >= 1 and pacing > 0")
+        self.margin, self.pacing = float(margin), float(pacing)
+        self.name = f"DecOpportunisticPaced(m={self.margin:g},k={self.pacing:g})"
+
+    def act(self, env, obs, rng):
+        cfg, m = env.cfg, _n_sub(env)
+        if cfg.uav_compute_hz is None or cfg.sensor_energy_budget_j is None:
+            raise ValueError("DecOpportunisticPaced needs env-v3.2e (uav_compute_hz and sensor_energy_budget_j)")
+        left = max(1, cfg.n_slots - env.t)  # H - t, t 0-based
+        acts = []
+        for n in range(len(obs)):
+            c, d, e_n = float(env.task_sizes[n]), float(env.task_deadlines[n]), float(env.battery[n])
+            allowance = self.pacing * e_n / left
+            g = _own_gain(env, n)
+            k = _dec_target(env, n)
+            act = SensorAction(k + 1, 0, 0.0, 0.0)  # skip
+            proc = c * cfg.c_cyc / cfg.uav_compute_hz
+            if d - proc > 0:
+                r_req = max(cfg.rate_req_bps, c / (d - proc))
+                p_min = (2.0 ** (r_req / cfg.subcarrier_bw_hz) - 1.0) * cfg.noise_w / g[k]
+                if p_min <= cfg.p_max_w:
+                    p = min(cfg.p_max_w, self.margin * p_min)
+                    e_off = p * c / float(_alone_rate(env, g[k], p))
+                    if e_off <= e_n and e_off <= allowance:
+                        acts.append(SensorAction(k + 1, n % m, p / cfg.p_max_w, 1.0))
+                        continue
+            e_loc = float(local_energy_required(c, cfg.c_cyc, cfg.kappa, cfg.f_sensor_hz))
+            if c * cfg.c_cyc / cfg.f_sensor_hz <= d and e_loc <= allowance:
+                act = SensorAction(0, 0, 0.0, 0.0)
+            acts.append(act)
+        return acts
+
+
 POLICIES = {
     c.name: c for c in (
         LocalComputing, RandomPolicy, NearestUAVFullPower, GreedyLocalOrOffload, LoadAwareGreedy, InformedEDFGreedy,
-        MyopicGreedy, BudgetPaced, OpportunisticPaced,
+        MyopicGreedy, BudgetPaced, OpportunisticPaced, DecGreedy, DecOpportunisticPaced,
     )
 }

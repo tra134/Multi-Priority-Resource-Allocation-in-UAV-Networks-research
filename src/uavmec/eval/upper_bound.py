@@ -19,6 +19,28 @@ import itertools
 import numpy as np
 from scipy.optimize import Bounds, LinearConstraint, milp
 
+DEFAULT_TIME_LIMIT_S = 120.0  # spec 16.2: solver limit per MILP
+
+
+def _solve(cost, constraints, integrality, bounds, *, time_limit, offset, trivial, what):
+    """Solve one MILP with a time limit. Returns (bound on the number of successes, optimal: bool).
+
+    `offset - fun` is the number of successes (offset = number of locally feasible tasks for UB-0, 0 for UB-H).
+    Optimal: round(offset - fun). Stopped at the limit (status 1): the dual bound db is a lower bound on the
+    minimised `fun`, so offset - db is a valid upper bound and floor(offset - db + 1e-9) is returned (spec 16.2;
+    never the incumbent); with no usable dual bound the trivial bound `trivial` is returned. Flagged optimal=False.
+    """
+    res = milp(cost, constraints=constraints, integrality=integrality, bounds=bounds,
+               options={"time_limit": float(time_limit)})
+    if res.success:
+        return round(offset - float(res.fun)), True
+    if getattr(res, "status", None) == 1:
+        db = getattr(res, "mip_dual_bound", None)
+        if db is not None and np.isfinite(db):
+            return int(np.floor(offset - float(db) + 1e-9)), False
+        return int(trivial), False
+    raise RuntimeError(f"{what} MILP failed: {res.message}")
+
 
 def _prepare(sizes, deadlines, gains, *, c_cyc, f_sensor_hz, f_c, bw_hz, p_max_w, noise_w, rate_req_bps):
     c = np.asarray(sizes, dtype=float)
@@ -33,8 +55,11 @@ def _prepare(sizes, deadlines, gains, *, c_cyc, f_sensor_hz, f_c, bw_hz, p_max_w
     return local, proc, d, elig, order
 
 
-def ub0_arrays(sizes, deadlines, gains, *, c_cyc, f_sensor_hz, f_c, bw_hz, p_max_w, noise_w, rate_req_bps) -> int:
-    """Optimum of the UB-0 MILP for one slot (number of tasks). gains has shape (N, K)."""
+def ub0_arrays_flag(sizes, deadlines, gains, *, c_cyc, f_sensor_hz, f_c, bw_hz, p_max_w, noise_w, rate_req_bps,
+                    time_limit=DEFAULT_TIME_LIMIT_S) -> tuple[int, bool]:
+    """UB-0 of one slot as (value, optimal). gains has shape (N, K). f_c may be inf (processing time exactly 0,
+    regime R-A of spec 16.1). If HiGHS stops at `time_limit` before proving optimality, value is
+    floor(dual bound + 1e-9), still a valid upper bound, and optimal is False (spec 16.2)."""
     local, proc, d, elig, order = _prepare(
         sizes, deadlines, gains, c_cyc=c_cyc, f_sensor_hz=f_sensor_hz, f_c=f_c, bw_hz=bw_hz,
         p_max_w=p_max_w, noise_w=noise_w, rate_req_bps=rate_req_bps,
@@ -60,15 +85,16 @@ def ub0_arrays(sizes, deadlines, gains, *, c_cyc, f_sensor_hz, f_c, bw_hz, p_max
             r[j * k + u] += big_m  # sum p_i x_iu + M x_ju <= D_j + M
             rows.append(r)
             hi.append(float(d[j]) + big_m)
-    res = milp(
-        cost,
-        constraints=LinearConstraint(np.array(rows), -np.inf, np.array(hi)),
-        integrality=np.ones(nv),
-        bounds=Bounds(np.zeros(nv), ub),
-    )
-    if not res.success:
-        raise RuntimeError(f"UB-0 MILP failed: {res.message}")
-    return round(float(local.sum()) - res.fun)
+    return _solve(cost, LinearConstraint(np.array(rows), -np.inf, np.array(hi)), np.ones(nv),
+                  Bounds(np.zeros(nv), ub), time_limit=time_limit, offset=float(local.sum()), trivial=n,
+                  what="UB-0")
+
+
+def ub0_arrays(sizes, deadlines, gains, *, c_cyc, f_sensor_hz, f_c, bw_hz, p_max_w, noise_w, rate_req_bps,
+               time_limit=DEFAULT_TIME_LIMIT_S) -> int:
+    """UB-0 of one slot (number of tasks); see ub0_arrays_flag for the time limit and f_c = inf."""
+    return ub0_arrays_flag(sizes, deadlines, gains, c_cyc=c_cyc, f_sensor_hz=f_sensor_hz, f_c=f_c, bw_hz=bw_hz,
+                           p_max_w=p_max_w, noise_w=noise_w, rate_req_bps=rate_req_bps, time_limit=time_limit)[0]
 
 
 def ub0_bruteforce(sizes, deadlines, gains, *, c_cyc, f_sensor_hz, f_c, bw_hz, p_max_w, noise_w, rate_req_bps) -> int:
@@ -107,6 +133,20 @@ def ub0_slot(env) -> int:
         env.task_sizes, env.task_deadlines, env.channel_gain, c_cyc=cfg.c_cyc, f_sensor_hz=cfg.f_sensor_hz,
         f_c=cfg.uav_compute_hz, bw_hz=cfg.subcarrier_bw_hz, p_max_w=cfg.p_max_w, noise_w=cfg.noise_w,
         rate_req_bps=cfg.rate_req_bps,
+    )
+
+
+def ub0_slot_flag(env, *, f_c=None, time_limit=DEFAULT_TIME_LIMIT_S) -> tuple[int, bool]:
+    """(UB-0, optimal) of the env's current slot. Without UAV compute (v1.x, regime R-A) pass f_c=inf: v1.x has
+    no UAV processing time, so the bound is exact for it (spec 16.2). Uses env.channel_gain (A-44 included)."""
+    cfg = env.cfg
+    fc = cfg.uav_compute_hz if cfg.uav_compute_hz is not None else f_c
+    if fc is None:
+        raise ValueError("UB-0 needs uav_compute_hz or an explicit f_c (inf for v1.x)")
+    return ub0_arrays_flag(
+        env.task_sizes, env.task_deadlines, env.channel_gain, c_cyc=cfg.c_cyc, f_sensor_hz=cfg.f_sensor_hz,
+        f_c=fc, bw_hz=cfg.subcarrier_bw_hz, p_max_w=cfg.p_max_w, noise_w=cfg.noise_w,
+        rate_req_bps=cfg.rate_req_bps, time_limit=time_limit,
     )
 
 
@@ -163,9 +203,10 @@ def _ubh_prepare(sizes, deadlines, gains, *, c_cyc, f_sensor_hz, kappa, f_c, bw_
     return c, d, local, proc, elig, orders, e_loc, e_off
 
 
-def ubh_arrays(sizes, deadlines, gains, *, c_cyc, f_sensor_hz, kappa, f_c, bw_hz, p_max_w, noise_w, rate_req_bps,
-               budget_j) -> int:
-    """Optimum of the UB-H MILP for one episode. sizes, deadlines: (H, N); gains: (H, N, K) or (N, K)."""
+def ubh_arrays_flag(sizes, deadlines, gains, *, c_cyc, f_sensor_hz, kappa, f_c, bw_hz, p_max_w, noise_w,
+                    rate_req_bps, budget_j, time_limit=DEFAULT_TIME_LIMIT_S) -> tuple[int, bool]:
+    """UB-H of one episode as (value, optimal). sizes, deadlines: (H, N); gains: (H, N, K) or (N, K).
+    Time limit and dual-bound rule as in ub0_arrays_flag (spec 16.2)."""
     _, d, local, proc, elig, orders, e_loc, e_off = _ubh_prepare(
         sizes, deadlines, gains, c_cyc=c_cyc, f_sensor_hz=f_sensor_hz, kappa=kappa, f_c=f_c, bw_hz=bw_hz,
         p_max_w=p_max_w, noise_w=noise_w, rate_req_bps=rate_req_bps,
@@ -207,15 +248,16 @@ def ubh_arrays(sizes, deadlines, gains, *, c_cyc, f_sensor_hz, kappa, f_c, bw_hz
                 r[xi(t, i, u)] = e_off[t, i, u] * _E_SCALE
         rows.append(r)
         hi.append(float(budget_j) * _E_SCALE)
-    res = milp(
-        cost,
-        constraints=LinearConstraint(np.array(rows), -np.inf, np.array(hi)),
-        integrality=np.ones(nv),
-        bounds=Bounds(np.zeros(nv), ub),
-    )
-    if not res.success:
-        raise RuntimeError(f"UB-H MILP failed: {res.message}")
-    return round(-float(res.fun))
+    return _solve(cost, LinearConstraint(np.array(rows), -np.inf, np.array(hi)), np.ones(nv),
+                  Bounds(np.zeros(nv), ub), time_limit=time_limit, offset=0.0, trivial=h * n, what="UB-H")
+
+
+def ubh_arrays(sizes, deadlines, gains, *, c_cyc, f_sensor_hz, kappa, f_c, bw_hz, p_max_w, noise_w, rate_req_bps,
+               budget_j, time_limit=DEFAULT_TIME_LIMIT_S) -> int:
+    """UB-H of one episode (number of tasks); see ubh_arrays_flag."""
+    return ubh_arrays_flag(sizes, deadlines, gains, c_cyc=c_cyc, f_sensor_hz=f_sensor_hz, kappa=kappa, f_c=f_c,
+                           bw_hz=bw_hz, p_max_w=p_max_w, noise_w=noise_w, rate_req_bps=rate_req_bps,
+                           budget_j=budget_j, time_limit=time_limit)[0]
 
 
 def ubh_bruteforce(sizes, deadlines, gains, *, c_cyc, f_sensor_hz, kappa, f_c, bw_hz, p_max_w, noise_w,
@@ -256,15 +298,20 @@ def ubh_bruteforce(sizes, deadlines, gains, *, c_cyc, f_sensor_hz, kappa, f_c, b
 
 def ubh_episode(cfg, slots, *, budget_j) -> int:
     """UB-H of one episode. slots: list of per-slot (sizes (N,), deadlines (N,), gains (N, K)) recorded before acting."""
+    return ubh_episode_flag(cfg, slots, budget_j=budget_j)[0]
+
+
+def ubh_episode_flag(cfg, slots, *, budget_j, time_limit=DEFAULT_TIME_LIMIT_S) -> tuple[int, bool]:
+    """(UB-H, optimal) of one episode; same input as ubh_episode."""
     if cfg.uav_compute_hz is None:
         raise ValueError("UB-H needs uav_compute_hz (env-v3.1)")
     sizes = np.stack([np.asarray(s[0], dtype=float) for s in slots])
     dl = np.stack([np.asarray(s[1], dtype=float) for s in slots])
     gains = np.stack([np.asarray(s[2], dtype=float) for s in slots])
-    return ubh_arrays(
+    return ubh_arrays_flag(
         sizes, dl, gains, c_cyc=cfg.c_cyc, f_sensor_hz=cfg.f_sensor_hz, kappa=cfg.kappa, f_c=cfg.uav_compute_hz,
         bw_hz=cfg.subcarrier_bw_hz, p_max_w=cfg.p_max_w, noise_w=cfg.noise_w, rate_req_bps=cfg.rate_req_bps,
-        budget_j=budget_j,
+        budget_j=budget_j, time_limit=time_limit,
     )
 
 

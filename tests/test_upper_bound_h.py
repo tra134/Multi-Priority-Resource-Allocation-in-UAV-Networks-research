@@ -118,3 +118,24 @@ def test_eo_is_lower_bound_on_offload_energy():
             assert p * c / rate >= eo * (1 - 1e-9)
             checked += 1
     assert checked > 1000
+
+
+# ---- spec Section 16.2: solver time limit and dual bound for UB-H ----
+
+def test_ubh_flag_variant_and_time_limit(monkeypatch):
+    import types
+
+    import uavmec.eval.upper_bound as ub
+
+    rng = np.random.default_rng(4)
+    sizes, dl, gains, f_c = instance(rng, 2, 3)
+    v, ok = ub.ubh_arrays_flag(sizes, dl, gains, f_c=f_c, budget_j=1e3, time_limit=60.0, **PARAMS)
+    assert ok is True and v == ub.ubh_arrays(sizes, dl, gains, f_c=f_c, budget_j=1e3, **PARAMS)
+    fake = types.SimpleNamespace(success=False, status=1, message="tl", fun=-1.0, x=None, mip_dual_bound=-4.2)
+    monkeypatch.setattr(ub, "milp", lambda *a, **k: fake)
+    v2, ok2 = ub.ubh_arrays_flag(sizes, dl, gains, f_c=f_c, budget_j=1e3, **PARAMS)
+    assert ok2 is False and v2 == 4
+    seen = []
+    monkeypatch.setattr(ub, "milp", lambda *a, **k: seen.append(k["options"]) or fake)
+    ub.ubh_arrays(sizes, dl, gains, f_c=f_c, budget_j=1e3, **PARAMS)
+    assert seen[0]["time_limit"] == 120.0

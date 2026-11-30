@@ -67,3 +67,57 @@ def test_ub0_slot_needs_compute_config():
     env.reset(seed=1)
     with pytest.raises(ValueError):
         ub0_slot(env)
+
+
+# ---- spec Section 16.2: solver time limit, dual bound, f_c = inf (R-A) ----
+
+def test_flag_variant_optimal_and_same_value():
+    from uavmec.eval.upper_bound import ub0_arrays_flag
+
+    rng = np.random.default_rng(5)
+    for _ in range(10):
+        sizes, dl, gains, f_c = instance(rng, 5)
+        v, ok = ub0_arrays_flag(sizes, dl, gains, f_c=f_c, time_limit=120.0, **PARAMS)
+        assert ok is True and v == ub0_arrays(sizes, dl, gains, f_c=f_c, **PARAMS)
+
+
+def test_time_limit_is_passed_to_solver_and_default_is_120(monkeypatch):
+    import uavmec.eval.upper_bound as ub
+
+    seen = []
+    real = ub.milp
+
+    def spy(*a, **kw):
+        seen.append(kw.get("options"))
+        return real(*a, **kw)
+
+    monkeypatch.setattr(ub, "milp", spy)
+    sizes, dl, gains, f_c = instance(np.random.default_rng(1), 4)
+    ub.ub0_arrays(sizes, dl, gains, f_c=f_c, **PARAMS)
+    ub.ub0_arrays(sizes, dl, gains, f_c=f_c, time_limit=7.5, **PARAMS)
+    assert seen[0]["time_limit"] == 120.0 and seen[1]["time_limit"] == 7.5
+
+
+def test_not_optimal_returns_floor_of_dual_bound(monkeypatch):
+    import types
+
+    import uavmec.eval.upper_bound as ub
+
+    sizes, dl, gains, f_c = instance(np.random.default_rng(2), 4)
+    local = (sizes * PARAMS["c_cyc"] / PARAMS["f_sensor_hz"] <= dl).sum()
+    # minimisation: fun = -(offload gains); dual bound (lower bound on fun) -2.7 -> value <= local + 2.7
+    fake = types.SimpleNamespace(success=False, status=1, message="time limit", fun=-1.0, x=None,
+                                 mip_dual_bound=-2.7)
+    monkeypatch.setattr(ub, "milp", lambda *a, **k: fake)
+    v, ok = ub.ub0_arrays_flag(sizes, dl, gains, f_c=f_c, **PARAMS)
+    assert ok is False and v == int(np.floor(local + 2.7 + 1e-9))
+    assert isinstance(ub.ub0_arrays(sizes, dl, gains, f_c=f_c, **PARAMS), int)
+
+
+def test_infinite_cpu_equals_huge_cpu_and_bruteforce():
+    rng = np.random.default_rng(9)
+    for _ in range(40):
+        sizes, dl, gains, _ = instance(rng, int(rng.integers(1, 7)))
+        a = ub0_arrays(sizes, dl, gains, f_c=np.inf, **PARAMS)
+        assert a == ub0_arrays(sizes, dl, gains, f_c=1e30, **PARAMS)
+        assert a == ub0_bruteforce(sizes, dl, gains, f_c=np.inf, **PARAMS)
