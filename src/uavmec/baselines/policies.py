@@ -301,6 +301,15 @@ class BudgetPaced(Policy):
     Reading: power_frac = p / p_max exactly, so the sensor transmits at p (no rounding)."""
 
     name = "BudgetPaced"
+    gate_offload = False  # design 12.1: OpportunisticPaced also gates offloads by the pacing allowance
+
+    def __init__(self, margin: float = 2.0, pacing: float = 2.0):
+        """Design 12.1: power margin m and pacing factor k; defaults (2, 2) are the design 11.4 heuristic."""
+        if not (margin >= 1.0 and pacing > 0.0):
+            raise ValueError("margin must be >= 1 and pacing > 0")
+        self.margin, self.pacing = float(margin), float(pacing)
+        if (self.margin, self.pacing) != (2.0, 2.0) or self.gate_offload:
+            self.name = f"{type(self).name}(m={self.margin:g},k={self.pacing:g})"
 
     def act(self, env, obs, rng):
         cfg = env.cfg
@@ -321,10 +330,10 @@ class BudgetPaced(Policy):
                     p_min = (2.0 ** (r_req / cfg.subcarrier_bw_hz) - 1.0) * cfg.noise_w / g[n, k]
                     if p_min > cfg.p_max_w:
                         continue
-                    p = min(cfg.p_max_w, 2.0 * p_min)
+                    p = min(cfg.p_max_w, self.margin * p_min)
                     rate = float(_alone_rate(env, g[n, k], p))
                     arr = c[n] / rate
-                    if p * arr > e_rem[n]:
+                    if p * arr > e_rem[n] or (self.gate_offload and p * arr > self.pacing * e_rem[n] / left):
                         continue
                     ids = accepted[k] + [n]
                     arrs = np.array([arr_of[i] for i in accepted[k]] + [arr])
@@ -338,14 +347,22 @@ class BudgetPaced(Policy):
                 accepted[k].append(n)
                 arr_of[n] = arr
                 out[n] = SensorAction(k + 1, sub, p / cfg.p_max_w, 1.0)
-            elif t_loc_ok[n] and e_loc[n] <= 2.0 * e_rem[n] / left:
+            elif t_loc_ok[n] and e_loc[n] <= self.pacing * e_rem[n] / left:
                 out[n] = SensorAction(0, 0, 0.0, 0.0)
         return out
+
+
+class OpportunisticPaced(BudgetPaced):
+    """Design 12.1: BudgetPaced(m, k) whose offloads must also cost (p C / Rmax(p), interference-free) at most
+    k E_n / (H - t); otherwise the task is skipped this slot and the energy is kept for later slots."""
+
+    name = "OpportunisticPaced"
+    gate_offload = True
 
 
 POLICIES = {
     c.name: c for c in (
         LocalComputing, RandomPolicy, NearestUAVFullPower, GreedyLocalOrOffload, LoadAwareGreedy, InformedEDFGreedy,
-        MyopicGreedy, BudgetPaced,
+        MyopicGreedy, BudgetPaced, OpportunisticPaced,
     )
 }

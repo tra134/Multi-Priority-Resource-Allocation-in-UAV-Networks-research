@@ -266,3 +266,20 @@ def ubh_episode(cfg, slots, *, budget_j) -> int:
         bw_hz=cfg.subcarrier_bw_hz, p_max_w=cfg.p_max_w, noise_w=cfg.noise_w, rate_req_bps=cfg.rate_req_bps,
         budget_j=budget_j,
     )
+
+
+def cheapest_success_energy(cfg, sizes, deadlines, gains) -> np.ndarray:
+    """Design 12.2: per task of one slot, the smallest energy with which it could succeed (J), nan if no option.
+
+    min(eL if T^l <= D, eO over UAVs eligible under UB-0), with eL and eO as in UB-H (design 11.3). Used for
+    active_slot_ratio: a sensor is "active" in a slot if its remaining energy is >= this value.
+    """
+    _, _, local, _, elig, _, e_loc, e_off = _ubh_prepare(
+        np.asarray(sizes, float)[None, :], np.asarray(deadlines, float)[None, :], np.asarray(gains, float)[None],
+        c_cyc=cfg.c_cyc, f_sensor_hz=cfg.f_sensor_hz, kappa=cfg.kappa, f_c=cfg.uav_compute_hz,
+        bw_hz=cfg.subcarrier_bw_hz, p_max_w=cfg.p_max_w, noise_w=cfg.noise_w, rate_req_bps=cfg.rate_req_bps,
+    )
+    cand = np.where(elig[0], e_off[0], np.inf)
+    cand = np.concatenate([np.where(local[0] > 0, e_loc[0], np.inf)[:, None], cand], axis=1)
+    best = cand.min(axis=1)
+    return np.where(np.isfinite(best), best, np.nan)
