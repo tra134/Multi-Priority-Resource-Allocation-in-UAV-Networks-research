@@ -1,6 +1,6 @@
 # Reproduction report: Lin et al. 2025 (IET Communications, DOI 10.1049/cmu2.70063)
 
-Status 2026-11-18, updated 2026-11-21. Every number below is copied from `docs/findings.md` (F-1 to F-14), which names the artifact behind it. This report adds no new number. Decisions are the HUMAN's and are dated.
+Status 2026-11-18, updated 2026-11-30. Every number below is copied from `docs/findings.md` (F-1 to F-15), which names the artifact behind it. This report adds no new number. Decisions are the HUMAN's and are dated.
 
 ## 1. Summary
 
@@ -8,7 +8,7 @@ We rebuilt the system model of Lin et al. 2025 (multi-UAV MEC, NOMA uplink with 
 
 **The reproduction is not achieved: all four pre-registered gate items fail** (spec Section 7; F-2). Local_Computing matches the paper (62.7% vs 61.25% success, 18.72 vs 18.76 ms), but every learned method saturates near 99% success with about 1-2 ms latency, far above the paper's 34.6-85.6%. In our environment the methods are equivalent within about 1 pp (F-7), and the trained policies are "offload everything at near-full power to some UAV" (F-8): offloading is too easy (P-003). The paper does not give enough information to locate the cause with certainty (S-2 audit, F-6); the most plausible lever (bandwidth shared on a carrier) has no stated allocation rule, and the results are very sensitive to that rule (F-3). We therefore report a negative result and keep the environment unchanged (v1.0; P3/v1.1 not approved).
 
-**Conclusion after the audit (2026-11-21, HUMAN agreed): the non-learning part of the environment is reproduced; the paper's learned numbers are not reachable.** Local_Computing and the Table 4 slot match (F-2, F-12); no tested reading of the paper that is consistent with Table 4 gives non-learning policies Lin's load or SIC behaviour (T-6, T-9; F-13); a random policy is above Lin's FOS_MADDPG_NOMA (F-14).
+**Conclusion after the audit (2026-11-21, HUMAN agreed): the non-learning part of the environment is reproduced; the paper's learned numbers are not reachable.** Local_Computing matches (F-2) and the Table 4 slot is consistent with an extra link loss of 5.0-8.75 dB (F-12; L = 7 dB in lin-env-v1.2 is our assumption A-44, which fails the oracle check T-7, Section 5); no tested reading of the paper that is consistent with Table 4 gives non-learning policies Lin's load or SIC behaviour (T-6, T-9; F-13); a random policy is above Lin's FOS_MADDPG_NOMA (F-14).
 
 ## 2. What was built and how it was checked
 
@@ -43,6 +43,7 @@ Gate (spec Section 7): item 1 (ranking) FAIL, item 2 (SIC helps) FAIL, item 3 (F
 
 6. **Audit tests (F-13).** Only two configurations fit Table 4 (250 MHz per carrier, independent or proportional sharing, extra loss 5.0-8.75 dB); the 62.5 MHz reading fits at no loss. No fitting configuration shows Lin's drop with N or SIC gain for non-learning policies (largest SIC gain 2.4 pp, drop 9.2 pp).
 7. **Power control and Table 4 (F-14).** Learned MADDPG agents share a carrier in about 25% of offloads yet keep full power, although a lower power would roughly double their own rate in about a quarter of those cases; they lose nothing because their tasks succeed anyway. SIC is worth up to 13.8 pp for a random policy but about 0 for the learned ones, so the missing SIC effect belongs to the saturated regime. Four observations on Lin's Table 4 and Table 2 point to policies that are far from optimal in the paper too: (a) two sensors alone on a carrier use 99.9% and 31.1% power, and MU4 loses a factor 1.7-2.3 in rate; (b) the co-channel pairs use almost equal powers (36.2/35.7%, 51.0/49.0%), close to their best responses only under the reading without extra loss; (c) MU5 reaches 1.65-2.21 times less rate than its best response under v1.2; (d) Lin's FOS_MADDPG_NOMA (60.88%) is below a uniform random policy in our environment (81.26% on v1.0, 62.76% on v1.2). These describe one slot of Table 4 and cannot prove that Lin's agents were under-trained.
+8. **Energy (F-15).** Offloading at full power is also cheaper in energy: on v1.2 at N = 8 the full-power heuristic spends 2.65 mW per slot (success 0.9671), against Lin's 5.68 mW for POS_MADDPG_NOMA (success 0.8563) and 4.195 mW for FOS_MADDPG_NOMA; local computing costs about 19 mW. An energy term would not remove the heuristic's lead. This depends on A-11 (e0 = p T0) and A-34 (energy averaged over successful tasks).
 
 ## 5. Threats to validity
 

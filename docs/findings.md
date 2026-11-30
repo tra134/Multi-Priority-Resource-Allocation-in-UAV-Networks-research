@@ -234,3 +234,20 @@ Reading (plain):
 5. Lin's FOS_MADDPG_NOMA (60.88%) is below a uniform random policy in v1.0 (81.26%) and v1.2 (62.76%) at N = 8.
 
 What T-15 does NOT show: anything about Lin's agents beyond the one Table 4 slot; best responses maximise a sensor's own rate, not success or the team reward; no assumption changed.
+
+## F-15 | 2026-11-30 | Sensor energy of the non-learning policies on v1.0 and v1.2 (stored artifact, no new run)
+
+Source: `results/v1_2_baselines_2026-11-20/summary.csv` (sha256 c641ac8204e2..., commit f4e8f0c, git_dirty false, validation seeds 2000-2099, 100 episodes per cell, POS, SIC unless noted), the same artifact as F-12. Column `mean_energy_mw` (A-34: mean sensor energy per 1 s slot, averaged over successful tasks; offload energy e0 = p T0, A-11). Paired v1.2 - v1.0 difference with 95% bootstrap CI as in F-12. Read on 2026-11-30 (TE-119); the numbers were stored on 2026-11-20 but not reported until now.
+
+| Policy | N = 2 | N = 8 | N = 12 |
+|---|---|---|---|
+| NearestUAVFullPower | 1.00 -> 2.27 mW [+1.25, +1.30] | 1.43 -> 2.65 mW [+1.20, +1.23] | 1.93 -> 3.10 mW [+1.16, +1.19] |
+| GreedyLocalOrOffload | 11.93 -> 12.71 | 12.27 -> 12.99 [+0.68, +0.76] | 12.27 -> 12.99 |
+| RandomPolicy | 6.54 -> 9.11 | 7.03 -> 9.40 [+2.29, +2.45] | 7.42 -> 9.79 |
+| LocalComputing | 18.81 | 18.91 | 18.87 |
+
+NearestUAVFullPower noSIC at N = 8: 2.03 -> 3.20 mW. Lin Table 2 (spec Section 4): POS_MADDPG_NOMA 5.68 mW, FOS_MADDPG_NOMA 4.195 mW, POS_MAPPO_NOMA 11.41 mW, Local_Computing 18.76 mW.
+
+Reading (plain): offloading at full power is not an energy trade-off in this environment. At N = 8 on v1.2 the full-power heuristic spends 2.65 mW, less than half of Lin's POS_MADDPG_NOMA (5.68 mW) and below FOS_MADDPG_NOMA (4.195 mW), while its success (0.9671, F-12) is higher than both. The transmission lasts only milliseconds even at full power, so p T0 stays small (A-11), whereas local computation costs about 19 mW. (At v1.2's low SNR a lower power would save some more energy per bit, design E-4; the heuristic does not need it.) Adding an energy term would therefore not remove the heuristic's lead.
+
+Limits: depends on A-11 (e0 = p T0; the paper writes tau p) and A-34 (successful tasks only); Lin's energy unit conversion is unstated (gap analysis H-3); the energy constraint never binds (T-13, F-13). Lin's energy numbers are compared, not used as targets.
