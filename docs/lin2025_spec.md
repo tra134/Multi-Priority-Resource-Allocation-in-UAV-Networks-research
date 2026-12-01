@@ -641,3 +641,40 @@ Selected: PD-ES eta_lambda = 0.003, beta_deplete = 0 (results/d2_pdes_selection_
 - `results/d2_official_2026-12-01/pd_es_v3_2e_seed1`: 74822c3570e961e7
 - `results/d2_official_2026-12-01/pd_es_v3_2e_seed2`: 2c825f25bcddd863
 Fresh test: one run of `scripts/c2_eval_drl.py --final-test --seeds-start 6000 --n-episodes 100 --extra-dec 2 2` on exactly these 12 runs.
+
+## 18. Direction (e): env-v3.3 priority classes and two-timescale control (registered 2026-12-01, before any env-v3.3 code or run)
+
+**Approval (HUMAN, 2026-12-01, "Huong 3")**: specification, pre-registration and unit tests only. Not yet approved: implementation, the E1 non-learning check, training, any LLM call, push. Design: `docs/extension_design.md` Section 14 (E-5..E-7 finalised, E-13..E-17 proposed; not yet A-n). lin-env-v1.2, env-v3.1 and env-v3.2e are unchanged; with every new switch off, env-v3.3 code must reproduce env-v3.2e bit for bit.
+
+### 18.1 Seeds (amends Sections 8 and 17.1 for this direction)
+| Use | Range |
+|---|---|
+| Calibration (debugging, E1 non-learning check, eps_E) | 1000-1099 |
+| Validation (hyperparameters, thresholds tau_u and tau_m, arbiter parameters, prompt versions, model selection; in-distribution only) | 2000-2099 |
+| Closed permanently (opened in F-21 and F-23) | 5000-5099 and 6000-6099: never used again for tuning, selection or claims of this direction |
+| **Fresh test (registered now)** | **7000-7099**: opened exactly once, after all weights, thresholds, arbiter parameters and prompts are frozen and their sha256 recorded; in-distribution, O1-O3 and S5 are all evaluated in that single opening |
+OOD scenarios (design 14.6) are evaluated only on 7000-7099. Scripts must refuse 5000-5099 and 6000-6099, and refuse 7000-7099 unless an explicit final-evaluation flag is given. Training reset seeds as in Section 8.
+
+### 18.2 Hypotheses (pre-registered; thresholds open as O-17 until the E1 gate, then frozen)
+Environment env-v3.3 (`configs/lin2025_v3_3.yaml`, N = 8, POS, SIC). Paired differences over the 100 test episodes, mean over 3 training seeds, percentile bootstrap 95% CI (10 000 resamples, RNG seed 0).
+- **H-E1 (value of a slow loop):** variant 5 minus variant 2, Emergency success in OOD window slots pooled over O1-O3: >= +3.0 pp with CI lower bound > 0.
+- **H-E2 (value of the LLM over rules):** variant 6 minus variant 5, same metric: >= +2.0 pp with CI lower bound > 0, and in-distribution WS of variant 6 not below variant 5 by more than 1.0 pp (non-inferiority).
+- **H-E3 (against structure):** WS of variant 6 versus the tuned DecOpportunisticPaced-Prio, in-distribution and OOD: reported whatever it is (no threshold).
+- **G-E4 (safety gate, deterministic):** zero executed actions outside the active directive (design 14.3) in every slot of every evaluation, including S5 fault injection.
+- Cost (reported): LLM calls per cycle of variants 4 and 6, tokens, measured latency, fallback rate.
+
+### 18.3 Ablation matrix (identical observation obs_i, design 14.1)
+1. MAPPO (no shield, no slow loop), trained on env-v3.3.
+2. Fast loop: shielded PD-ES-MAPPO (E-11; E-12 training only, D2-frozen constants) with ensemble value heads (trigger only); no slow loop.
+3. Fast loop + PD slow loop (lambda_E on the Emergency miss rate, per cycle).
+4. Fast loop + periodic LLM arbiter (every cycle start, TTL = H).
+5. Fast loop + uncertainty/miss-triggered rule arbiter.
+6. Fast loop + uncertainty/miss-triggered LLM arbiter, TTL and deterministic rule fallback (proposed method).
+Variants 3-6 use the weights of variant 2. Training: variants 1 and 2, 3 training seeds x 20 000 episodes. Non-learning controls: LocalComputing, MyopicGreedy, DecOpportunisticPaced-Prio(m, k, s), OpportunisticPaced-Prio (centralised, informed), UB-H-prio.
+**Equal tuning budget:** the PD arbiter (eta_E), the rule arbiter (a_I, a_N, r), the LLM arbiter (prompt versions) and DecOpportunisticPaced-Prio each get at most 12 validation evaluations (100 episodes each, in-distribution 2000-2099); the grids are written here before the first validation run. tau_u, tau_m = 0.95 quantile on validation (fixed, not tuned). Selection: highest validation WS subject to Emergency miss rate <= eps_E; ties to the earliest listed configuration.
+
+### 18.4 E1 non-learning check (calibration 1000-1099, before any training)
+(a) Stop rule: any policy (with random valid directives) above UB-H-prio in an episode stops the check. (b) Report WS and per-class success of every non-learning policy and UB-H-prio. (c) eps_E = Emergency miss rate of the best informed heuristic, rounded up to a multiple of 0.05. (d) Gate: WS_UB-H-prio minus the best heuristic WS >= 5.0 pp (paired 95% CI lower bound > 0); otherwise stop and report (Rule 4).
+
+### 18.5 Open before implementation
+Design 14.11: O-16 (weights and shares), O-17 (H-E1/H-E2 thresholds), O-18 (training with randomised directives or not), O-19 (real-LLM budget). Their answers are appended here before code.
