@@ -128,17 +128,34 @@ def arbiter_summary(env, history, u_t: float = 0.0) -> dict:
     }
 
 
-def build_prompt(summary: dict) -> str:
-    """Prompt for an LLM arbiter, from the summary only. Asks for a JSON object with exactly the Directive fields."""
-    return (
+PROMPT_VARIANTS = ("P1", "P2", "P3")  # spec 18.8
+TRADE_OFF = (
+    "Trade-off: a lower cap for Important or Normal tasks makes those sensors spend less energy now, so they keep "
+    "energy for later Emergency tasks of the cycle, but their own current tasks then succeed less often. Reserving "
+    "subcarriers keeps Emergency transmissions free of co-channel interference but leaves fewer carriers for the "
+    "other classes. The objective is the class-weighted success, with at least half of the Emergency tasks served."
+)
+
+
+def build_prompt(summary: dict, variant: str = "P1", ttl_hint: int = 3, reference: dict | None = None) -> str:
+    """Prompt for an LLM arbiter, from the summary only (spec 18.8 variants P1, P2, P3). Asks for a JSON object with
+    exactly the Directive fields; class_first must be false (EDF, spec 18.8)."""
+    if variant not in PROMPT_VARIANTS:
+        raise ValueError(f"unknown prompt variant {variant!r}")
+    m = int(summary["n_subcarriers"])
+    parts = [(
         "You control a UAV edge-computing network for one cycle of slots. Classes: 0 Emergency (weight 3), "
         "1 Important (weight 2), 2 Normal (weight 1). You may only set hard limits for the next slots: "
-        "alpha_cap (3 numbers in [0, 2.5], the per-class energy pacing cap), reserved_subcarriers (list of at most "
-        f"{summary['n_subcarriers'] - 1} indices in [0, {summary['n_subcarriers'] - 1}] usable only by Emergency), "
-        "class_first (true: UAVs serve Emergency first), ttl_slots (integer >= 1), source (\"llm\").\n"
-        f"Measured state: {json.dumps(summary, sort_keys=True)}\n"
-        "Answer with one JSON object with exactly these keys and nothing else."
-    )
+        "alpha_cap (3 numbers in [0, 2.5], the per-class energy pacing cap, order Emergency, Important, Normal), "
+        f"reserved_subcarriers (list of at most {m - 1} distinct integers in [0, {m - 1}] usable only by Emergency), "
+        f"class_first (must be false), ttl_slots (integer >= 1, suggested {int(ttl_hint)}), source (\"llm\").")]
+    if variant in ("P2", "P3"):
+        parts.append(TRADE_OFF)
+    if variant == "P3" and reference is not None:
+        parts.append(f"Reference limits of a tuned rule controller: {json.dumps(reference, sort_keys=True)}.")
+    parts.append(f"Measured state: {json.dumps(summary, sort_keys=True)}")
+    parts.append("Answer with one JSON object with exactly these keys and nothing else.")
+    return "\n".join(parts)
 
 
 # ------------------------------------------------------------------------------------------------- arbiters
@@ -146,21 +163,25 @@ class RuleArbiter:
     """Deterministic if-else arbiter (design 14.4): caps for Important and Normal, the r highest subcarrier indices
     reserved for Emergency, class-first scheduling."""
 
-    def __init__(self, a_I: float, a_N: float, r: int, ttl_slots: int = 3):
+    def __init__(self, a_I: float, a_N: float, r: int, ttl_slots: int = 3, class_first: bool = True):
+        """class_first: E0 design default True; spec 18.8 runs every variant with False (EDF)."""
         self.a_I, self.a_N, self.r, self.ttl = float(a_I), float(a_N), int(r), int(ttl_slots)
+        self.class_first = bool(class_first)
 
     def decide(self, summary: dict) -> Directive:
         m = int(summary["n_subcarriers"])
         res = frozenset(range(m - min(self.r, m - 1), m))
-        return Directive((ALPHA_MAX, self.a_I, self.a_N), res, True, self.ttl, "rule")
+        return Directive((ALPHA_MAX, self.a_I, self.a_N), res, self.class_first, self.ttl, "rule")
 
 
 class PDArbiter:
     """Primal-dual slow loop (design 14.4): lambda_E <- max(0, lambda_E + eta_E (miss_E - eps_E)) once per cycle;
     directive at the cycle start: a_I = alpha_max / (1 + lambda_E), a_N = alpha_max / (1 + 2 lambda_E)."""
 
-    def __init__(self, eta_E: float, eps_E: float, lam0: float = 0.0):
+    def __init__(self, eta_E: float, eps_E: float, lam0: float = 0.0, class_first: bool = True):
+        """class_first: E0 design (class-first when lambda_E > 0); spec 18.8 runs with False (EDF)."""
         self.eta, self.eps, self.lam = float(eta_E), float(eps_E), max(0.0, float(lam0))
+        self.class_first = bool(class_first)
 
     def end_cycle(self, miss_E: float) -> float:
         self.lam = max(0.0, self.lam + self.eta * (float(miss_E) - self.eps))
@@ -168,8 +189,8 @@ class PDArbiter:
 
     def decide(self, summary: dict) -> Directive:
         lam = self.lam
-        return Directive((ALPHA_MAX, ALPHA_MAX / (1.0 + lam), ALPHA_MAX / (1.0 + 2.0 * lam)), frozenset(), lam > 0.0,
-                         int(summary["n_slots"]), "pd")
+        return Directive((ALPHA_MAX, ALPHA_MAX / (1.0 + lam), ALPHA_MAX / (1.0 + 2.0 * lam)), frozenset(),
+                         self.class_first and lam > 0.0, int(summary["n_slots"]), "pd")
 
 
 class Trigger:
@@ -234,14 +255,23 @@ class ArbiterRuntime:
     Failure (timeout > TIMEOUT_SLOTS, unparseable or invalid) -> the rule arbiter's directive (source fallback_rule)
     from the slot the failure is detected (timeout: t_issue + TIMEOUT_SLOTS)."""
 
-    def __init__(self, fallback_rule: RuleArbiter, slot_s: float = 1.0, timeout_slots: int = TIMEOUT_SLOTS):
+    def __init__(self, fallback_rule: RuleArbiter, slot_s: float = 1.0, timeout_slots: int = TIMEOUT_SLOTS,
+                 force_edf: bool = False):
+        """force_edf (spec 18.8): every applied directive gets class_first = False."""
         self.rule, self.slot_s, self.timeout = fallback_rule, float(slot_s), int(timeout_slots)
+        self.force_edf = bool(force_edf)
         self.entries: list[tuple[int, Directive]] = []
         self.n_fallbacks = 0
 
     def _fallback(self, summary: dict, start: int) -> None:
         self.n_fallbacks += 1
-        self.entries.append((start, replace(self.rule.decide(summary), source="fallback_rule")))
+        self._add(start, replace(self.rule.decide(summary), source="fallback_rule"))
+
+    def _add(self, start: int, d: Directive) -> Directive:
+        if self.force_edf:
+            d = replace(d, class_first=False)
+        self.entries.append((start, d))
+        return d
 
     def submit(self, decision, t_issue: int, latency_s: float, summary: dict) -> Directive | None:
         lat = math.ceil(float(latency_s) / self.slot_s - 1e-12) if latency_s > 0 else 0
@@ -257,8 +287,7 @@ class ArbiterRuntime:
         if d is None:
             self._fallback(summary, t_issue + lat)
             return None
-        self.entries.append((t_issue + lat, d))
-        return d
+        return self._add(t_issue + lat, d)
 
     def directive_for_slot(self, t: int) -> Directive:
         for start, d in reversed(self.entries):
