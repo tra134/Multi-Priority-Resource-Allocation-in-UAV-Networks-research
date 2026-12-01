@@ -37,3 +37,21 @@ mappo:
   actor_hidden: 128        # P: Fig. 3 (ReLU6)
   critic_hidden: [64, 32]  # P: Fig. 3
   ent_coef: 0.01           # A-23 (locked)
+
+pdes:                      # PD-ES-MAPPO variants es_fixed / es_adaptive / pd_es (spec 17.3, 17.5; design 13)
+  actor_lr: 3.0e-4         # same as mappo (A-23), parity with F-21
+  critic_lr: 5.0e-5
+  gamma: 0.9
+  gae_lambda: 0.95
+  clip: 0.2
+  epochs: 10
+  minibatch: 320
+  rollout_episodes: 32
+  actor_hidden: 128
+  critic_hidden: [64, 32]
+  ent_coef: 0.01
+  alpha_max: 2.5           # E-11 (design 13.2)
+  eta_lambda: 0.01         # E-12 default (spec 17.5); tunable on calibration/validation only
+  delta: 0.1               # E-12 overspend tolerance (spec 17.5)
+  beta_deplete: 0.5        # E-12 default (spec 17.5); tunable on calibration/validation only
+  lambda0: 0.0             # E-12 (spec 17.5)

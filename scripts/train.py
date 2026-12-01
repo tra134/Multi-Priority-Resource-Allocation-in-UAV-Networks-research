@@ -29,6 +29,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+from uavmec.agents.factory import ALGOS, config_section, make_learner
+
 VAL_START = 2000
 TRAIN_COLS = ["episode", "reward_sum", "success_rate", "mean_latency_ms", "mean_energy_mw", "losses"]
 EVAL_COLS = ["episode", "success_rate", "mean_latency_ms", "mean_energy_mw", "n_episodes"]
@@ -108,7 +110,7 @@ def file_sha256(path: Path) -> str:
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--algo", choices=["maddpg", "mappo"], required=True)
+    p.add_argument("--algo", choices=list(ALGOS), required=True)
     p.add_argument("--mode", choices=["POS", "FOS"], default="POS")
     p.add_argument("--sic", action=argparse.BooleanOptionalAction, default=True)
     p.add_argument("--n-sensors", type=int, default=8)
@@ -171,19 +173,15 @@ def main(argv=None) -> int:
     tcfg = yaml.safe_load(Path(args.train_config).read_text())
     for kv in args.set:
         key, _, val = kv.partition("=")
-        target = tcfg[args.algo] if key in tcfg[args.algo] else tcfg
+        sec = tcfg[config_section(args.algo)]
+        target = sec if key in sec else tcfg
         target[key] = yaml.safe_load(val)
     if args.episodes is not None:
         tcfg["episodes"] = args.episodes
     cfg = load_config(args.env_config, n_sensors=args.n_sensors)
     fos = args.mode == "FOS"
     env = LinMECEnv(cfg, sic=args.sic, mode=args.mode)
-    if args.algo == "maddpg":
-        from uavmec.agents.maddpg import MADDPG as Learner
-    else:
-        from uavmec.agents.mappo import MAPPO as Learner
-    learner = Learner(env.n_agents, env.obs_dim, env.state_dim, cfg.n_uavs, cfg.n_subcarriers,
-                      tcfg[args.algo], fos, args.seed)
+    learner = make_learner(args.algo, env, tcfg, fos, args.seed)
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)

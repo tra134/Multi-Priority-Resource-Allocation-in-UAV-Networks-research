@@ -241,12 +241,9 @@ def main(argv=None) -> int:
         algo, mode, sic, n, seed = ca["algo"], ca["mode"], bool(ca["sic"]), int(ca["n_sensors"]), int(ca["seed"])
         cfg = load_config(args.env_config, n_sensors=n)
         env = LinMECEnv(cfg, sic=sic, mode=mode)
-        if algo == "maddpg":
-            from uavmec.agents.maddpg import MADDPG as Learner
-        else:
-            from uavmec.agents.mappo import MAPPO as Learner
-        learner = Learner(env.n_agents, env.obs_dim, env.state_dim, cfg.n_uavs, cfg.n_subcarriers,
-                          man["train_config"][algo], mode == "FOS", seed)
+        from uavmec.agents.factory import make_learner
+
+        learner = make_learner(algo, env, man["train_config"], mode == "FOS", seed)
         ck = torch.load(d / "final.pt", weights_only=False)
         learner.load_state_dict(ck["learner"])
         res = eval_learner(env, learner, seeds)

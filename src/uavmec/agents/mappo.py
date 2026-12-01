@@ -32,15 +32,15 @@ def _mlp(inp: int, hidden, out: int, act=nn.ReLU6) -> nn.Sequential:
 class _PolicyNet(nn.Module):
     """Actor: logits for target (K+1) and subcarrier (M), Gaussian mean for the 2 continuous heads."""
 
-    def __init__(self, obs_dim: int, k: int, m: int, hidden, fos: bool):
+    def __init__(self, obs_dim: int, k: int, m: int, hidden, fos: bool, n_cont: int = 2):
         super().__init__()
-        self.k1, self.m, self.fos = k + 1, m, fos
-        self.net = _mlp(obs_dim, hidden, k + 1 + m + 2)
-        self.log_std = nn.Parameter(torch.zeros(2))  # A-23: state-independent std, init 1
+        self.k1, self.m, self.fos, self.n_cont = k + 1, m, fos, n_cont  # n_cont 3: E-11 pacing head (pd_es.py)
+        self.net = _mlp(obs_dim, hidden, k + 1 + m + n_cont)
+        self.log_std = nn.Parameter(torch.zeros(n_cont))  # A-23: state-independent std, init 1
 
     def dist(self, obs: torch.Tensor):
         out = self.net(obs)
-        tl, sl, mu = out[..., : self.k1], out[..., self.k1 : self.k1 + self.m], out[..., -2:]
+        tl, sl, mu = out[..., : self.k1], out[..., self.k1 : self.k1 + self.m], out[..., -self.n_cont :]
         if self.fos:  # local computing is never allowed in FOS
             tl = torch.cat([torch.full_like(tl[..., :1], _MASK), tl[..., 1:]], dim=-1)
         return torch.log_softmax(tl, -1), torch.log_softmax(sl, -1), mu
@@ -69,7 +69,8 @@ class MAPPO:
         with torch.random.fork_rng():
             torch.manual_seed(seed)
             self.actors = nn.ModuleList(
-                _PolicyNet(obs_dim, K, M, cfg["actor_hidden"], fos) for _ in range(n_agents))
+                _PolicyNet(obs_dim, K, M, cfg["actor_hidden"], fos, getattr(self, "n_cont", 2))
+                for _ in range(n_agents))
             self.critic = _mlp(state_dim, cfg["critic_hidden"], 1)
         self.actor_opt = torch.optim.Adam(self.actors.parameters(), lr=cfg["actor_lr"])
         self.critic_opt = torch.optim.Adam(self.critic.parameters(), lr=cfg["critic_lr"])
