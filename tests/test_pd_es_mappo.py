@@ -48,7 +48,7 @@ def test_shield_estimate_within_cap_and_cycle_within_budget(seed):
     env = make_env()
     shield = pd_es.EnergyShield(env.cfg)
     rng = np.random.default_rng(seed)
-    obs, _ = env.reset(seed=seed)
+    env.reset(seed=seed)
     budget = env.cfg.sensor_energy_budget_j
     start = env.battery.copy()
     while True:
@@ -65,7 +65,7 @@ def test_shield_estimate_within_cap_and_cycle_within_budget(seed):
         for i, a in enumerate(acts):
             if a.target > 0 and a.power_frac > 0:
                 groups.setdefault((a.target, a.subcarrier), []).append(i)
-        obs, _r, _t, trunc, _info = env.step(acts)
+        _obs, _r, _t, trunc, _info = env.step(acts)
         spent = E - env.battery
         for members in groups.values():
             if len(members) == 1:  # no co-channel interference: realised == estimate
