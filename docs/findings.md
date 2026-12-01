@@ -381,3 +381,21 @@ Reading (plain):
 3. So the room flagged by the bound is real room for a good energy-allocation policy, and standard MADDPG/MAPPO at this budget do not find it. This does not show that no learning method can (MADDPG had not converged at 20 000 episodes; no hyperparameter search was done, as registered).
 
 Limits: N = 8 only; one budget (eta = 0.05) and rho = 1.6; 3 training seeds; A-23 settings and 20 000 episodes not tuned for env-v3.2e; mixed hardware for 4 of the 12 runs (Kaggle, then laptop), recorded per segment.
+
+## F-22 | 2026-12-01 | D1 verification of PD-ES-MAPPO (1 training seed, default constants): +7.6 pp over MAPPO, still 7.6-8.1 pp below the decentralised heuristic
+
+Sources: runs `results/d1_verify_2026-12-01/{es_fixed,es_adaptive,pd_es}_v3_2e_seed0` (20 000 episodes, training seed 0, commit 8906ac3 code; manifests git_dirty true only because the HUMAN deleted the tracked paper/ folder from the working tree) and the F-21 run `results/c2_runs_2026-12-01/mappo_v3_2e_seed0`. Evaluations with `scripts/c2_eval_drl.py` (greedy, paired with UB-H and the heuristics): calibration 1000-1099 `results/d1_verify_eval_cal_2026-12-01/` (sha256 summary 9a9390fac613e7cd, comparisons 77b681b1217c22fa) and validation 2000-2099 `results/d1_verify_eval_val_2026-12-01/` (summary bd8ddb817b7d99f4, comparisons fc990b30aaefe691). Stop rule not triggered. Registration: spec Section 17 (17.5 defaults eta_lambda 0.01, beta_deplete 0.5, delta 0.1).
+
+| Method (1 training seed) | calibration success | validation success | validation diff vs DecOpportunisticPaced, pp [95% CI] | energy (mW, validation) |
+|---|---|---|---|---|
+| MAPPO (F-21 seed 0) | 0.367 | 0.371 | -15.2 [-16.2, -14.3] | 1.71 |
+| ES-fixed (alpha = 1) | 0.379 | 0.387 | -13.7 [-14.7, -12.6] | 1.68 |
+| ES-adaptive (learned alpha) | 0.409 | 0.408 | -11.6 [-12.4, -10.7] | 1.66 |
+| PD-ES-MAPPO | 0.447 | 0.448 | -7.6 [-8.6, -6.7] | 1.53 |
+| DecOpportunisticPaced(1.5, 2) | 0.527 | 0.524 | - | 1.42 |
+| OpportunisticPaced(1.5, 2) (informed) | 0.630 | 0.630 | | 1.41 |
+| UB-H | 0.688 | 0.687 | | |
+
+Reading (plain): each component adds success in the registered order (shield +1.6, learned pacing +2.1, primal-dual +4.0 pp on validation; +7.6 pp in total over MAPPO), and the energy use moves toward the heuristic's (1.71 -> 1.53 mW vs 1.42). With the default constants and one seed, PD-ES-MAPPO is still clearly below the decentralised pacing heuristic (-7.6 pp, CI excludes 0), so H-D1 (>= +3.0 pp over that heuristic) is not met at this point. Calibration and validation agree within 1 pp.
+
+Limits: one training seed; no tuning of eta_lambda, beta_deplete or of the heuristic's (m, k) yet (O-14); validation is also the future selection set.
