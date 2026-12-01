@@ -50,16 +50,28 @@ def test_help():
     assert r.returncode == 0 and "--runs" in r.stdout and "--curves" in r.stdout
 
 
-@pytest.mark.parametrize("start,n", [(1999, 10), (5100, 1), (5050, 100), (4990, 20), (2000, 0)])
+@pytest.mark.parametrize("start,n", [(999, 10), (1095, 10), (1999, 10), (5100, 1), (5050, 100), (4990, 20),
+                                     (2000, 0), (5000, 100), (5000, 1), (6000, 100), (6050, 100), (6100, 1)])
 def test_refuses_bad_seeds(tmp_path, start, n):
+    """Spec 17.1: 5000-5099 closed (F-21); 6000-6099 only with final=True; calibration 1000-1099 allowed."""
     mod = load_mod()
     with pytest.raises(SystemExit):
         mod.check_seeds(start, n)
 
 
-@pytest.mark.parametrize("start,n", [(2000, 20), (2000, 3000), (5000, 100), (5000, 1)])
+@pytest.mark.parametrize("start,n", [(5000, 100), (6050, 100), (1000, 10), (2000, 10)])
+def test_final_flag_only_for_fresh_test(start, n):
+    with pytest.raises(SystemExit):
+        load_mod().check_seeds(start, n, final=True)
+
+
+@pytest.mark.parametrize("start,n", [(2000, 20), (2000, 3000), (1000, 100), (1000, 1)])
 def test_accepts_good_seeds(start, n):
     load_mod().check_seeds(start, n)
+
+
+def test_accepts_fresh_test_only_with_final():
+    load_mod().check_seeds(6000, 100, final=True)
 
 
 def test_refuses_existing_out(tmp_path):
@@ -79,7 +91,8 @@ def test_refuses_run_without_final(tmp_path):
 
 
 def test_refuses_test_seeds_with_skip_missing_dec(tmp_path):
-    r = sh("--runs", str(tmp_path), "--out", str(tmp_path / "o"), "--skip-missing-dec")
+    r = sh("--runs", str(tmp_path), "--out", str(tmp_path / "o"), "--skip-missing-dec", "--seeds-start", "6000",
+           "--final-test")
     assert r.returncode == 2 and "skip-missing-dec" in r.stderr
 
 

@@ -2,8 +2,7 @@
 
 Reads each <run>/manifest.json and <run>/final.pt written by scripts/train.py, rebuilds env + learner (the env
 config comes from the run's manifest `env_config`, so the regime is exactly the one trained on), and evaluates
-greedily (explore = False) on seeds SEEDS_START .. +N_EPISODES-1 (default 5000..5099 = test seeds, final evaluation
-only). On the SAME seeds (paired) it also evaluates, per regime of the runs:
+greedily (explore = False) on seeds SEEDS_START .. +N_EPISODES-1 (default 2000.., validation; F-21 used 5000-5099, now closed). On the SAME seeds (paired) it also evaluates, per regime of the runs:
   * the bound: regime v1_2 (no UAV compute, no energy budget) -> UB-0 per slot with f_c = inf (`ub0_arrays`);
     regime v3_2e (sensor_energy_budget_j set) -> UB-H per episode (`ubh_episode`, budget from the config);
   * centralised heuristics: v1_2 GreedyLocalOrOffload, NearestUAVFullPower; v3_2e OpportunisticPaced(1.5, 2),
@@ -27,7 +26,8 @@ Modes:
   --curves: --out NEW_DIR [--env-config CFG ...] [--seeds-start 2000 --n-episodes 20]
       writes curve_refs.csv (means of the bound and heuristics on validation seeds 2000-2019 per regime, the
       reference lines of the learning curves) and manifest.json.
-Seeds must lie wholly in validation 2000-4999 or test 5000-5099. --out must not exist. No LLM, llm_client = none.
+Seeds (spec 17.1): calibration 1000-1099 or validation 2000-4999; fresh test 6000-6099 only with --final-test;
+the F-21 test seeds 5000-5099 are closed. --out must not exist. No LLM, llm_client = none.
 --skip-missing-dec (smoke only, refused on test seeds) skips decentralised policies not yet in POLICIES.
 """
 
@@ -47,7 +47,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
-VAL_RANGE, TEST_RANGE = (2000, 4999), (5000, 5099)
+CAL_RANGE, VAL_RANGE, TEST_RANGE = (1000, 1099), (2000, 4999), (6000, 6099)  # spec 17.1
+CLOSED_RANGE = (5000, 5099)  # opened once in F-21; closed (spec 17.1)
 N_BOOT, BOOT_SEED = 10_000, 0
 DEFAULT_CURVE_CONFIGS = ("configs/lin2025_v1_2.yaml", "configs/lin2025_v3_2e_eta005_rho16.yaml")
 # (kind, POLICIES name, constructor args). OpportunisticPaced / DecOpportunisticPaced: margin 1.5, pacing 2 (spec 16.3).
@@ -70,14 +71,23 @@ COMP_COLS = ["regime", "method", "n_train_seeds", "comparator_kind", "comparator
 
 # ------------------------------------------------------------------ pure helpers
 
-def check_seeds(start: int, n: int) -> None:
-    """Refuse seed ranges outside validation 2000-4999 or test 5000-5099 (or straddling both)."""
+def check_seeds(start: int, n: int, final: bool = False) -> None:
+    """Spec 17.1: calibration 1000-1099 and validation 2000-4999 always; fresh test 6000-6099 only with final=True;
+    the F-21 test seeds 5000-5099 are closed; a range must lie wholly in one set."""
     end = start + n - 1
-    ok = n >= 1 and ((VAL_RANGE[0] <= start and end <= VAL_RANGE[1])
-                     or (TEST_RANGE[0] <= start and end <= TEST_RANGE[1]))
-    if not ok:
-        raise SystemExit(f"error: seeds {start}..{end} must lie wholly in validation {VAL_RANGE} or test "
-                         f"{TEST_RANGE} (spec Section 8); seeds >= 5100 and < 2000 are refused")
+
+    def inside(r):
+        return r[0] <= start and end <= r[1]
+
+    if n < 1:
+        raise SystemExit("error: --n-episodes must be >= 1")
+    if final:
+        if not inside(TEST_RANGE):
+            raise SystemExit(f"error: --final-test needs seeds wholly in {TEST_RANGE} (spec 17.1)")
+        return
+    if not (inside(CAL_RANGE) or inside(VAL_RANGE)):
+        raise SystemExit(f"error: seeds {start}..{end} must lie wholly in calibration {CAL_RANGE} or validation "
+                         f"{VAL_RANGE}; {CLOSED_RANGE} is closed and {TEST_RANGE} needs --final-test (spec 17.1)")
 
 
 def regime_of(cfg) -> str:
@@ -312,9 +322,11 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--runs", nargs="+", help="run directories written by scripts/train.py (eval mode)")
     p.add_argument("--out", required=True, help="new output directory (must not exist)")
-    p.add_argument("--seeds-start", type=int, default=None, help="default 5000 (eval) or 2000 (--curves)")
+    p.add_argument("--seeds-start", type=int, default=None, help="default 2000 (validation)")
     p.add_argument("--n-episodes", type=int, default=None, help="default 100 (eval) or 20 (--curves)")
     p.add_argument("--workers", type=int, default=1)
+    p.add_argument("--final-test", action="store_true",
+                   help="evaluate on the fresh test seeds 6000-6099 (once, after freezing; spec 17.1)")
     p.add_argument("--curves", action="store_true", help="write curve_refs.csv (validation seeds) and stop")
     p.add_argument("--env-config", action="append", default=None,
                    help="--curves only: regime config(s); default v1.2 and v3.2e eta 0.05")
@@ -345,9 +357,9 @@ def _write_csv(path, cols, rows):
 
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
-    start = args.seeds_start if args.seeds_start is not None else (2000 if args.curves else 5000)
+    start = args.seeds_start if args.seeds_start is not None else 2000
     n_ep = args.n_episodes if args.n_episodes is not None else (20 if args.curves else 100)
-    check_seeds(start, n_ep)
+    check_seeds(start, n_ep, final=args.final_test)
     if args.skip_missing_dec and start >= TEST_RANGE[0]:
         print("error: --skip-missing-dec is refused on test seeds (final evaluation needs every policy)",
               file=sys.stderr)
