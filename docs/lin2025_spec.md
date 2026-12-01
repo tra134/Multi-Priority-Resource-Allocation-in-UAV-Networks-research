@@ -625,3 +625,19 @@ Environment `configs/lin2025_v3_2e_eta005_rho16.yaml`, N = 8, POS, SIC; selectio
 - **(c) Official runs:** 3 training seeds (0, 1, 2), 20 000 episodes each: variant 1 = F-21 MAPPO runs (reused); variants 2 and 3 = their default configuration (seed 0 reused from results/d1_verify_2026-12-01); variant 4 = the (a)-selected configuration (seed 0 reused from the grid). New runs: seeds 1 and 2 of variants 2, 3, 4 (6 runs). Then one validation evaluation of all 4 variants with the tuned heuristic: the H-D1 check (>= +3.0 pp, mean over training seeds, on validation 2000-2099) is reported as registered.
 - **(d) Freeze and fresh test:** commit and tag `d2-frozen` with the selected constants and the list of final.pt files (sha256), then one evaluation on 6000-6099 (`--final-test`) of the 4 variants, UB-H, the centralised heuristics, DecOpportunisticPaced(1.5, 2) and (m*, k*), LocalComputing; reported whatever the outcome, with paired 95% bootstrap CIs.
 - Stop rules: a policy above UB-H in an episode stops an evaluation; a training run without final.pt is retried at most twice from its checkpoint, otherwise reported.
+
+### 17.7 D2 frozen (2026-12-01, before the fresh test; TE-144)
+Selected: PD-ES eta_lambda = 0.003, beta_deplete = 0 (results/d2_pdes_selection_2026-12-01, validation 0.4675); DecOpportunisticPaced (m*, k*) = (2, 2) (results/d2_heuristic_grid_2026-12-01, validation 0.5419). H-D1 on validation (results/d2_val_eval_2026-12-01): PD-ES 0.4674 (3 seeds) vs 0.5419, -7.45 pp [-8.26, -6.63]: **not met**. Frozen weights (final.pt sha256, first 16 hex):
+- `results/c2_runs_2026-12-01/mappo_v3_2e_seed0`: 513780d889957e40
+- `results/c2_runs_2026-12-01/mappo_v3_2e_seed1`: ee530bd22855d475
+- `results/c2_runs_2026-12-01/mappo_v3_2e_seed2`: a3f5cedff74baa73
+- `results/d1_verify_2026-12-01/es_fixed_v3_2e_seed0`: 6411043f43846c72
+- `results/d2_official_2026-12-01/es_fixed_v3_2e_seed1`: 4d8d88895502433f
+- `results/d2_official_2026-12-01/es_fixed_v3_2e_seed2`: 474ffaa231598587
+- `results/d1_verify_2026-12-01/es_adaptive_v3_2e_seed0`: 0f768f09f4d216c3
+- `results/d2_official_2026-12-01/es_adaptive_v3_2e_seed1`: 26872c52d6816a06
+- `results/d2_official_2026-12-01/es_adaptive_v3_2e_seed2`: 180b22b25501ee7d
+- `results/d2_grid_2026-12-01/pd_es_eta0.003_beta0_seed0`: 731dabfa3d967939
+- `results/d2_official_2026-12-01/pd_es_v3_2e_seed1`: 74822c3570e961e7
+- `results/d2_official_2026-12-01/pd_es_v3_2e_seed2`: 2c825f25bcddd863
+Fresh test: one run of `scripts/c2_eval_drl.py --final-test --seeds-start 6000 --n-episodes 100 --extra-dec 2 2` on exactly these 12 runs.
