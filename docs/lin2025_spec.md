@@ -692,3 +692,25 @@ Design 14.11: O-16 (weights and shares), O-17 (H-E1/H-E2 thresholds), O-18 (trai
 - **eps_E (18.4 (c)):** the nominal Emergency miss rate of the best informed (centralised) heuristic, rounded up to a multiple of 0.05.
 - **Stop rule (18.4 (a)):** any policy's weighted successes above UB-H-prio in an episode (tolerance 1e-9) stops the run and is reported.
 - Script `scripts/e1_gate.py`, output `results/e1_gate_<date>/` (per_episode.csv, summary.csv, gate.json, manifest.json).
+
+### 18.8 E2 registration (HUMAN decision 2026-12-01, written and committed before any E2 training or tuning run)
+**Amendments.**
+- **class_first is removed from tuning:** every variant runs the UAV scheduler in EDF (`class_first = False`; the runtime forces it to False on every directive, including LLM answers). Reason: F-24 item 7, EDF and class-first admission gave identical results in every episode (energy binds, not CPU).
+- **eps_E = 0.50** (replaces 0.65 of F-24 item 5; HUMAN decision): Emergency success >= 50%, i.e. miss rate <= 0.50, so that the constraint binds on the Pareto front seen in F-24 item 6.
+- **Disclosure:** the descriptive OOD numbers on calibration seeds (F-24) were seen before these grids were written. The whole tuning budget (at most 12 configurations per method) is spent on **nominal validation 2000-2099 only**; no OOD and no 7000-7099 in E2.
+
+**Fast loop (variant 2, `--algo fast_loop`, config section `fast`).** PD-ES-MAPPO (variant pd_es) with the D2-frozen constants (eta_lambda 0.003, beta_deplete 0, delta 0.1, alpha_max 2.5, lambda_0 0) and the A-23 MAPPO values, trained on env-v3.3 (obs 23, class-weighted reward) with the default directive; plus an ensemble of 5 value heads (same architecture as the critic, own initialisation, own Adam optimiser, own RNG) regressed on the critic's GAE returns with a Bernoulli(0.5) bootstrap mask per sample and head, at every PPO update; the heads never feed back into the actor or the critic. At execution the actor's subcarrier logits of reserved carriers are masked for non-Emergency sensors and PrioShield (14.3) applies the directive. Variant 1: `--algo mappo` on env-v3.3. Both: training seeds 0, 1, 2; 20 000 episodes; checkpoint every 500; sha256 of final.pt recorded.
+
+**One validation evaluation** = one configuration on validation 2000-2099 (100 episodes); for the arbiters (variants 3-6) it is run with each of the 3 variant-2 checkpoints and averaged (300 episode-runs). Slow-loop state (lambda_E) carries over the 100 cycles in ascending seed order per checkpoint (14.4).
+
+**Trigger thresholds (variants 5, 6).** Per training seed, tau_u and tau_m = the 0.95 quantile of u_t and m_t over all 1 000 slots of validation 2000-2099 under variant 2 with the default directive (not tuned; counted outside the 12-configuration budget). m_t = Emergency miss fraction of the previous slot (0 at slot 0 or with no Emergency task); trigger iff u_t > tau_u or m_t > tau_m (strict) and no non-default directive active.
+
+**Grids (fixed now; class_first = False everywhere).**
+- DecOpportunisticPacedPrio(m = 2, k, s): k in {2, 3} x s in {1, 1.25, 1.5, 1.75, 2, 3} (12).
+- PD arbiter (variant 3): eta_E in {0.1, 0.3, 1, 3, 10, 30} x lambda_0 in {0, 0.5} (12); eps_E = 0.50; directive at every cycle start (ttl = H), no reservation.
+- Rule arbiter (variant 5): a_I in {2.5, 1.5} x a_N in {1.0, 0.5, 0.25} x r in {0, 1} reserved subcarriers (12); a_E = 2.5; ttl = 3.
+- LLM arbiter (variant 6): prompt variant in {P1 state only, P2 + the class trade-off statement, P3 = P2 + the selected rule arbiter's (a_I, a_N, r) as a reference} x ttl hint in {2, 3} (6 <= 12); the LLM chooses alpha_cap and reserved_subcarriers itself. Variant 4 (periodic) uses the prompt and ttl selected for variant 6 with ttl = H, no own tuning (API cost).
+
+**Selection (every method, nominal validation):** highest mean WS among the configurations with mean Emergency miss rate <= 0.50; if none qualifies, the one with the lowest miss rate (ties: higher WS); remaining ties: the first in the order listed above.
+
+**Real LLM.** OpenAI-compatible chat endpoint from `.env` (LLM_BASE_URL, LLM_MODEL, LLM_API_KEY; never printed or logged), temperature 0, JSON-object output, HTTP timeout 2.5 s (a decision later than 2 slots is a failure, 14.4), disk cache keyed by sha256(model, prompt, parameters). The manifest records the model id returned by the API, token usage and latency of every call. E2 step 4: smoke test only, on calibration 1000-1004 (one checkpoint, prompt P2, ttl 3, one forced call per slot: at most 50 calls); the validation LLM grid and every test-set call wait for a separate HUMAN approval with the cost estimate.
