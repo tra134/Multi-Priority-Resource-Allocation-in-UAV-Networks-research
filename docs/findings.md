@@ -399,3 +399,26 @@ Sources: runs `results/d1_verify_2026-12-01/{es_fixed,es_adaptive,pd_es}_v3_2e_s
 Reading (plain): each component adds success in the registered order (shield +1.6, learned pacing +2.1, primal-dual +4.0 pp on validation; +7.6 pp in total over MAPPO), and the energy use moves toward the heuristic's (1.71 -> 1.53 mW vs 1.42). With the default constants and one seed, PD-ES-MAPPO is still clearly below the decentralised pacing heuristic (-7.6 pp, CI excludes 0), so H-D1 (>= +3.0 pp over that heuristic) is not met at this point. Calibration and validation agree within 1 pp.
 
 Limits: one training seed; no tuning of eta_lambda, beta_deplete or of the heuristic's (m, k) yet (O-14); validation is also the future selection set.
+
+## F-23 | 2026-12-01 | D2 and fresh test: PD-ES-MAPPO +10.0 pp over MAPPO, but -8.0 pp below the tuned decentralised heuristic; H-D1 not met
+
+Registration: spec 17.6 (1f9a1e4), freeze 17.7 (e2f5745, tag `d2-frozen`). Tuning on validation 2000-2099: PD-ES grid `results/d2_pdes_selection_2026-12-01/` (16 configurations, 1 seed; selected eta_lambda = 0.003, beta_deplete = 0, 0.4675; whole grid 0.435-0.468); heuristic grid `results/d2_heuristic_grid_2026-12-01/` (selected DecOpportunisticPaced(2, 2), 0.5419; default (1.5, 2) 0.5238). Official runs: 3 training seeds per variant, 20 000 episodes (variant 1 = F-21 MAPPO runs; 6 new runs in `results/d2_official_2026-12-01/`). Validation check `results/d2_val_eval_2026-12-01/`. **Fresh test, opened once:** `results/d2_fresh_test_2026-12-01/` (seeds 6000-6099, commit e2f5745, sha256 summary f7abdce3e6ffbd12, comparisons 0419e1234a41b3cd, per_episode 077da60af6fec71e). Stop rule not triggered. Manifests record git_dirty true only because of the HUMAN's deletion of the tracked paper/ folder.
+
+| Method (3 training seeds; mean +- std) | validation 2000-2099 | fresh test 6000-6099 | energy (mW, test) |
+|---|---|---|---|
+| (1) MAPPO | 0.372 +- 0.000 | 0.367 +- 0.003 | 1.70 |
+| (2) ES-fixed (alpha = 1) | 0.389 +- 0.006 | 0.382 +- 0.005 | 1.66 |
+| (3) ES-adaptive (learned alpha) | 0.406 +- 0.019 | 0.407 +- 0.020 | 1.67 |
+| (4) PD-ES-MAPPO | 0.467 +- 0.003 | 0.467 +- 0.004 | 1.49 |
+| DecOpportunisticPaced(2, 2) (tuned) | 0.542 | 0.548 | 1.44 |
+| DecOpportunisticPaced(1.5, 2) (default) | 0.524 | 0.525 | 1.41 |
+| OpportunisticPaced(1.5, 2) (informed) | 0.630 | 0.629 | 1.41 |
+| UB-H | 0.687 | 0.686 | |
+
+Fresh-test paired differences (pp, 95% CI): vs MAPPO (descriptive, computed from per_episode.csv after the run): ES-fixed +1.5 [0.5, 2.4], ES-adaptive +3.9 [3.2, 4.6], PD-ES +10.0 [9.1, 10.8]. vs the tuned decentralised heuristic (registered comparison): PD-ES -8.0 [-8.9, -7.2], ES-adaptive -14.1, ES-fixed -16.5, MAPPO -18.0. vs the informed heuristic: PD-ES -16.1; vs UB-H: PD-ES -21.9.
+
+**H-D1 (PD-ES >= +3.0 pp over the tuned DecOpportunisticPaced on validation): not met** (validation -7.45 pp [-8.26, -6.63]); the fresh test confirms it (-8.0 pp).
+
+Reading (plain): every component of PD-ES-MAPPO helps, and together they lift MAPPO by 10 pp with the same observation and no communication, with energy use moving toward the heuristic's. Validation and fresh test agree within 0.7 pp for every method (no overfitting to the selection set). But a two-parameter pacing rule using the same local information still does 8 pp better, and the informed heuristic 16 pp better. Tuning the primal-dual constants barely matters (whole grid within 3.3 pp). The remaining gap is therefore not a matter of these constants; the learner does not reach the pacing behaviour the rule encodes.
+
+Limits: N = 8, one budget (eta = 0.05), rho = 1.6; 20 000 episodes and the A-23 PPO settings for all learners; one seed for the grid; selection on validation.
