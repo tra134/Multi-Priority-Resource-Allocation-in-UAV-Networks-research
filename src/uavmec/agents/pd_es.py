@@ -178,6 +178,7 @@ class PDESMAPPO(MAPPO):
         tgt, sub, u = [], [], []
         for i, actor in enumerate(self.actors):
             tl, sl, mu = actor.dist(o[i])
+            sl = self._mask_sub_logits(i, sl)
             if explore:
                 t = torch.multinomial(tl.exp(), 1, generator=self.gen)[0]
                 s = torch.multinomial(sl.exp(), 1, generator=self.gen)[0]
@@ -200,6 +201,10 @@ class PDESMAPPO(MAPPO):
         self._pending = {"obs": o.numpy(), "tgt": tgt.numpy(), "sub": sub.numpy(), "u": u.numpy(),
                          "logp": logp.numpy()}
         return acts
+
+    def _mask_sub_logits(self, i: int, sl):
+        """Hook for execution-time subcarrier masks (env-v3.3 fast loop); identity here."""
+        return sl
 
     def observe(self, obs, state, rewards, next_obs, next_state, done: bool) -> None:
         assert self._pending is not None and self._slot is not None, "observe() called before act()"

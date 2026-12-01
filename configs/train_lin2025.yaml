@@ -55,3 +55,22 @@ pdes:                      # PD-ES-MAPPO variants es_fixed / es_adaptive / pd_es
   delta: 0.1               # E-12 overspend tolerance (spec 17.5)
   beta_deplete: 0.5        # E-12 default (spec 17.5); tunable on calibration/validation only
   lambda0: 0.0             # E-12 (spec 17.5)
+fast:                      # env-v3.3 fast loop, variant 2 (spec 18.8): pd_es with the D2-frozen constants + ensemble
+  actor_lr: 3.0e-4         # same as mappo (A-23)
+  critic_lr: 5.0e-5
+  gamma: 0.9
+  gae_lambda: 0.95
+  clip: 0.2
+  epochs: 10
+  minibatch: 320
+  rollout_episodes: 32
+  actor_hidden: 128
+  critic_hidden: [64, 32]
+  ent_coef: 0.01
+  alpha_max: 2.5           # E-11
+  eta_lambda: 0.003        # D2-frozen (spec 17.7)
+  delta: 0.1               # E-12
+  beta_deplete: 0          # D2-frozen (spec 17.7)
+  lambda0: 0.0
+  n_ensemble: 5            # E-15 trigger heads (spec 18.8)
+  ensemble_mask_p: 0.5     # Bernoulli bootstrap mask

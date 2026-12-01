@@ -39,7 +39,7 @@ def run_episode(e, learner, seed, explore=True, learn=True):
 
 
 def test_algos_and_config_section():
-    assert ALGOS == ("maddpg", "mappo", "es_fixed", "es_adaptive", "pd_es")
+    assert ALGOS[:5] == ("maddpg", "mappo", "es_fixed", "es_adaptive", "pd_es")  # fast_loop appended (spec 18.8)
     sec = TCFG["pdes"]
     for k in ("alpha_max", "eta_lambda", "delta", "beta_deplete", "lambda0"):
         assert k in sec
