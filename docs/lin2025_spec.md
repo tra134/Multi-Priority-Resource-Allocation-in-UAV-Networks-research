@@ -584,3 +584,29 @@ Why: F-19 flags R-C at every N, but the registered decode-failure share mixes de
 - Per (policy, N): mean count of each class per episode. For the best centralised heuristic: `gap_tasks` = (UB-H - best) N H per episode (from F-19) and `r = interference / gap_tasks`.
 - Reading rule (fixed now): r >= 0.5 -> "the flagged gap is mostly interference failures that UB-H does not model (bound looseness is the leading explanation)"; r < 0.5 -> "the flagged gap is mostly not interference (skips/pacing choices leave room)". Descriptive only; no flag is changed.
 - Output `results/c1_rc_failures_<date>/` (per_episode.csv, summary.csv, manifest.json), from a clean commit.
+
+## 17. Direction (d): PD-ES-MAPPO registration (registered 2026-12-01, before any PD-ES-MAPPO code or run)
+
+**Approval (HUMAN, 2026-12-01, TE-139)**: specification, pre-registration and unit tests only. Not yet approved: implementation, training, any evaluation, push. Design: `docs/extension_design.md` Section 13 (E-11 adaptive power-budget shield, E-12 primal-dual energy shaping; proposed, not yet A-n).
+
+### 17.1 Seeds (amends Section 8 for this direction)
+| Use | Range |
+|---|---|
+| Calibration (debugging, convergence checks) | 1000-1099 |
+| Validation (hyperparameters, ablations, model selection) | 2000-2099 |
+| Test seeds already opened (F-21) | 5000-5099: **closed**, never used again for tuning, selection or new claims |
+| **Fresh test (registered now)** | **6000-6099**: opened exactly once, after all weights and hyperparameters are frozen and written down |
+Training reset seeds stay as in Section 8 (10 000 + seed x 1 000 000 + episode). Scripts must refuse 5000-5099 and refuse 6000-6099 unless an explicit final-evaluation flag is given.
+
+### 17.2 Hypothesis (pre-registered)
+H-D1: on env-v3.2e (`configs/lin2025_v3_2e_eta005_rho16.yaml`, N = 8), POS PD-ES-MAPPO (variant 4 below, mean over its training seeds) exceeds DecOpportunisticPaced(1.5, 2) by >= +3.0 pp mean success on validation seeds 2000-2099 (100 episodes). The fresh-test result (6000-6099) is reported whatever it is, with the paired difference and 95% bootstrap CI (10 000 resamples, RNG seed 0), together with the bound UB-H, the centralised and decentralised heuristics and the other ablation variants on the same seeds. Note (agent, recorded for the HUMAN): the validation criterion is also the selection set, so it is optimistic by construction; the claim of the paper should rest on the fresh-test difference.
+
+### 17.3 Ablation matrix (all with observation parity, design 13.4)
+1. MAPPO (as F-21, same settings).
+2. MAPPO + fixed-pacing shield (E-11 with alpha = 1.0 fixed; no primal-dual).
+3. MAPPO + adaptive shield (E-11 with learned alpha; no primal-dual).
+4. PD-ES-MAPPO (E-11 learned alpha + E-12 primal-dual).
+Each variant gets the same number of training seeds, episodes and validation tuning budget (to be fixed before D2).
+
+### 17.4 Open before implementation
+Design 13.6: O-12 (realised-energy guarantee), O-13 (the dual update as written never increases lambda; choose (a) or (b) and constants), O-14 (equal tuning budget for the heuristic), O-15 (training budget and where). Nothing in 17.1-17.3 changes when these are answered; their answers are appended here before code.
