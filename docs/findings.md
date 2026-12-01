@@ -357,3 +357,27 @@ Other policies: interference failures at most 3.4 per episode (DecOpportunisticP
 Reading (plain): every "decode" failure of the best heuristic in F-19 was a deliberate skip to save energy, not a transmission lost to co-channel interference. So UB-H's neglect of interference is not what makes the R-C gap; the gap sits in which tasks to serve with the scarce energy. Two other relaxations of UB-H remain possible sources of looseness and are not measured here: the offload energy floor (p_min exactly at the deadline-limited rate, while a real schedule needs slack for queueing) and the common release time 0. The gap is therefore room that a better energy-allocation policy could use, up to these two relaxations.
 
 Limits: one budget (eta = 0.05), rho = 1.6; the interference test is "would the same transmission have met R_0 and T^0 <= D alone on its carrier"; skips include tasks the heuristic could not have served at all within its pacing rule.
+
+## F-21 | 2026-12-01 | C2 compact DRL runs: learned methods reach the heuristics on v1.2 but stay far below them on env-v3.2e
+
+Sources: runs `results/c2_runs_2026-12-01/` (12 runs, all 20 000 episodes with final.pt; 4 MADDPG runs trained to episode 13 000-13 500 on Kaggle at commit 1045bc2 and resumed locally, all other segments at commit 3f2dc53; training code identical between the two commits (TE-132); local segments are marked git_dirty only because of untracked files (slide/, docs/progress/, a tarball), no tracked file was modified). Evaluation `results/c2_drl_eval_2026-12-01/` (test seeds 5000-5099, run once; greedy; paired with the bound and the heuristics on the same seeds; stop rule not triggered; sha256 `summary.csv` 0377aacb27b8ec54, `comparisons.csv` 34a9ebdf1e8af0b1, `per_episode.csv` b10d46f624acc052). Learning-curve references `results/c2_curves_2026-12-01/curve_refs.csv` (validation seeds 2000-2019); figure `results/c2_drl_eval_2026-12-01/learning_curves.png` (script `plot_curves.py` next to it). Registration: spec 16.5.
+
+Test-seed success (learned: mean over 3 training seeds, sample std):
+
+| Regime | bound | best centralised | best decentralised | POS_MADDPG_NOMA | POS_MAPPO_NOMA | LocalComputing |
+|---|---|---|---|---|---|---|
+| lin-env-v1.2 | UB-0 0.9754 | GreedyLocalOrOffload 0.9746 | DecGreedy 0.9699 | 0.9674 +- 0.0041 | 0.9580 +- 0.0083 | 0.6271 |
+| env-v3.2e (eta 0.05, rho 1.6) | UB-H 0.6919 | OpportunisticPaced(1.5, 2) 0.6326 | DecOpportunisticPaced(1.5, 2) 0.5367 | 0.3391 +- 0.0102 | 0.3678 +- 0.0010 | 0.0005 |
+
+Paired differences, learned minus comparator (pp, 95% CI):
+- v1.2: MADDPG vs best decentralised -0.25 [-0.43, -0.07], vs best centralised -0.72 [-0.88, -0.57], vs bound -0.80; MAPPO -1.19 [-1.40, -0.98], -1.67, -1.74.
+- v3.2e: MADDPG vs best decentralised -19.8 [-20.6, -19.0], vs best centralised -29.4 [-29.9, -28.8], vs bound -35.3; MAPPO -16.9 [-17.9, -16.0], -26.5 [-27.1, -25.9], -32.4.
+
+Learning curves (validation, 20 seeds): on v1.2 MADDPG is at 0.96-0.97 from the first evaluations and MAPPO rises from 0.81-0.88 to 0.95-0.97. On v3.2e both start at 0.10-0.20; MAPPO levels off at about 0.38 after 12 000 episodes; MADDPG is still rising slowly at 20 000 episodes (0.30 -> 0.345-0.356 over the last 10 000 episodes).
+
+Reading (plain):
+1. Where the bound leaves no room (v1.2), the learned methods land where the heuristics are, slightly below even the simplest decentralised rule (0.25-1.2 pp). Learning adds nothing there, as F-19 predicted.
+2. Where the bound leaves room (env-v3.2e, F-19/F-20: the gap is in how the scarce energy is spent), the learned methods with Lin's settings (A-23, 20 000 episodes) do **not** use it: they reach 0.34-0.37, far below a two-parameter decentralised pacing rule (0.54) and the informed heuristic (0.63). They do learn something (LocalComputing 0.0005, DecGreedy 0.026), so the training works, but not the pacing behaviour.
+3. So the room flagged by the bound is real room for a good energy-allocation policy, and standard MADDPG/MAPPO at this budget do not find it. This does not show that no learning method can (MADDPG had not converged at 20 000 episodes; no hyperparameter search was done, as registered).
+
+Limits: N = 8 only; one budget (eta = 0.05) and rho = 1.6; 3 training seeds; A-23 settings and 20 000 episodes not tuned for env-v3.2e; mixed hardware for 4 of the 12 runs (Kaggle, then laptop), recorded per segment.
