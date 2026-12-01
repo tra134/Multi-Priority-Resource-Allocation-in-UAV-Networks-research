@@ -6,9 +6,12 @@ heuristic - DecOpportunisticPacedPrio(m = 2, k, s) grid (12) on validation.
 pd        - PD arbiter grid (12) over the fast-loop runs (ascending seed order per run; lambda carried over).
 rule      - triggered rule arbiter grid (12) over the fast-loop runs, thresholds from `baseline`.
 llm-smoke - real LLM (from .env) or --mock, one forced call per slot (cap --max-calls) on calibration 1000-1004.
-Selection (every grid): highest mean WS among configurations with mean Emergency miss rate <= eps_E = 0.50; if none,
-the lowest miss rate (ties: higher WS); remaining ties: first listed. Seeds: validation 2000-2099 (llm-smoke:
-calibration 1000-1004 only). No OOD config, no 5000-7099 seed.
+reselect  - spec 18.9 rule applied to stored grids (--grid-dirs) with WS_fast from --baseline (no new episodes).
+llm       - LLM arbiter grid (P1-P3 x ttl hint 2, 3) over the fast-loop runs, triggered, real client (paced, 429
+            retries) or --mock; fallback = the rule selected by `reselect` (--rule-selected).
+Selection: 18.8 rule in `heuristic/pd/rule` grid.csv (kept for the record); spec 18.9 rule (highest Emergency success
+with WS >= WS_fast - 1 pp, else highest WS; ties first listed) in `reselect` and `llm`. Seeds: validation 2000-2099
+(llm-smoke: calibration 1000-1004 only). No OOD config, no 5000-7099 seed.
 """
 
 from __future__ import annotations
@@ -35,6 +38,22 @@ SMOKE = (1000, 1004)
 HEUR_GRID = [{"m": 2.0, "k": k, "s": s} for k in (2.0, 3.0) for s in (1.0, 1.25, 1.5, 1.75, 2.0, 3.0)]
 PD_GRID = [{"eta_E": e, "lam0": l0} for e in (0.1, 0.3, 1.0, 3.0, 10.0, 30.0) for l0 in (0.0, 0.5)]
 RULE_GRID = [{"a_I": ai, "a_N": an, "r": r} for ai in (2.5, 1.5) for an in (1.0, 0.5, 0.25) for r in (0, 1)]
+LLM_GRID = [{"prompt": p, "ttl": t} for p in ("P1", "P2", "P3") for t in (2, 3)]
+WS_MARGIN = 0.01  # spec 18.9
+LLM_PACING = {"min_interval_s": 0.5, "retry_429_s": (1.0, 2.0)}  # spec 18.9
+
+
+def select_e3(df, ws_ref: float) -> int:
+    """Spec 18.9: highest success_E among rows with ws >= ws_ref - 1 pp; else highest ws; ties first listed."""
+    ok = df[df.ws >= ws_ref - WS_MARGIN - 1e-12]
+    return int(ok.success_E.idxmax()) if len(ok) else int(df.ws.idxmax())
+
+
+def ws_fast(baseline_dir) -> float:
+    import pandas as pd
+
+    b = pd.read_csv(Path(baseline_dir) / "per_episode.csv")
+    return float(b[b.algo == "fast_loop"].ws.mean())
 
 
 def select(df, eps=EPS_E) -> int:
@@ -160,7 +179,10 @@ def _grid(cmd, grid, runs, seeds, workers, extra_by_run):
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("cmd", choices=["baseline", "heuristic", "pd", "rule", "llm-smoke"])
+    ap.add_argument("cmd", choices=["baseline", "heuristic", "pd", "rule", "llm-smoke", "reselect", "llm"])
+    ap.add_argument("--baseline", default=None, help="reselect/llm: folder of the baseline step (WS_fast)")
+    ap.add_argument("--grid-dirs", nargs="*", default=[], help="reselect: heuristic/pd/rule grid folders")
+    ap.add_argument("--rule-selected", default=None, help="llm: selected_rule.json of the reselect step")
     ap.add_argument("--out", required=True)
     ap.add_argument("--runs", nargs="*", default=[])
     ap.add_argument("--thresholds", default=None, help="rule: thresholds.json of the baseline step")
@@ -214,6 +236,72 @@ def main(argv=None) -> int:
         per.to_csv(out / "per_episode.csv", index=False)
         g.to_csv(out / "grid.csv", index=False)
         (out / "selected.json").write_text(json.dumps(result, indent=2, default=float))
+    elif a.cmd == "reselect":
+        ref = ws_fast(a.baseline)
+        man["baseline_per_episode_sha256"] = _sha(Path(a.baseline) / "per_episode.csv")
+        result = {"ws_fast": ref, "threshold": ref - WS_MARGIN}
+        for d in a.grid_dirs:
+            g = pd.read_csv(Path(d) / "grid.csv")
+            kind = json.loads((Path(d) / "manifest.json").read_text())["cmd"]
+            i = select_e3(g, ref)
+            keys = list({"heuristic": HEUR_GRID, "pd": PD_GRID, "rule": RULE_GRID}[kind][0])
+            sel = {"config": int(g.config[i]), **{k: float(g[k][i]) for k in keys}, "ws": float(g.ws[i]),
+                   "success_E": float(g.success_E[i]), "qualified": bool(g.ws[i] >= ref - WS_MARGIN - 1e-12),
+                   "source_grid_sha256": _sha(Path(d) / "grid.csv"), "rule": "spec 18.9"}
+            (out / f"selected_{kind}.json").write_text(json.dumps(sel, indent=2))
+            result[kind] = sel
+    elif a.cmd == "llm":
+        from uavmec.control.arbiter import LLMArbiter, MockLLMClient, RuleArbiter, Trigger
+        from uavmec.control.two_timescale import SlowLoop, run_episodes
+
+        ref = ws_fast(a.baseline)
+        rs = json.loads(Path(a.rule_selected).read_text())
+        thr = json.loads(Path(a.thresholds).read_text())
+        man.update(baseline_per_episode_sha256=_sha(Path(a.baseline) / "per_episode.csv"),
+                   rule_selected_sha256=_sha(Path(a.rule_selected)), thresholds_sha256=_sha(Path(a.thresholds)),
+                   pacing=LLM_PACING)
+        rule = RuleArbiter(rs["a_I"], rs["a_N"], int(rs["r"]), class_first=False)
+        reference = {"a_E": 2.5, "a_I": rs["a_I"], "a_N": rs["a_N"], "reserved": int(rs["r"])}
+        if a.mock:
+            client = MockLLMClient(0.5)
+            man["llm_client"] = "mock"
+        else:
+            from uavmec.control.llm_client import OpenAICompatClient
+
+            client = OpenAICompatClient.from_env(a.env_file, cache_dir=out / "llm_cache", **LLM_PACING)
+            man["llm_client"] = "real"
+        from uavmec.control.llm_client import RealLLMArbiter
+
+        rows, calls = [], []
+        for ci, conf in enumerate(LLM_GRID):
+            for run in a.runs:
+                env = _env()
+                lrn, _ = _learner(run, env)
+                arb = RealLLMArbiter(client, rule, conf["prompt"], conf["ttl"], reference) if not a.mock else \
+                    LLMArbiter(client, rule)
+                n0 = len(getattr(client, "log", []))
+                r, _ = run_episodes(env, lrn, seeds, SlowLoop("llm", arbiter=arb, fallback=rule,
+                                                              trigger=Trigger(thr[run]["tau_u"], thr[run]["tau_m"])))
+                for x in r:
+                    rows.append({"config": ci, **conf, "run": run, **x})
+                for c in getattr(client, "log", [])[n0:]:
+                    calls.append({"config": ci, "run": run, **c})
+        per = pd.DataFrame(rows)
+        per.to_csv(out / "per_episode.csv", index=False)
+        pd.DataFrame(calls).to_csv(out / "calls.csv", index=False)
+        g = per.groupby("config").agg(ws=("ws", "mean"), success_E=("success_E", "mean"), miss_E=("miss_E", "mean"),
+                                      success_I=("success_I", "mean"), success_N=("success_N", "mean"),
+                                      violations=("violations", "sum"), calls=("n_calls", "sum"),
+                                      fallbacks=("n_fallbacks", "sum")).reset_index()
+        g["prompt"] = [LLM_GRID[i]["prompt"] for i in g.config]
+        g["ttl"] = [LLM_GRID[i]["ttl"] for i in g.config]
+        g.to_csv(out / "grid.csv", index=False)
+        i = select_e3(g, ref)
+        result = {"config": int(g.config[i]), **LLM_GRID[int(g.config[i])], "ws": float(g.ws[i]),
+                  "success_E": float(g.success_E[i]), "qualified": bool(g.ws[i] >= ref - WS_MARGIN - 1e-12),
+                  "ws_fast": ref, "reference": reference, "rule": "spec 18.9",
+                  "n_calls": int(g.calls.sum()), "n_fallbacks": int(g.fallbacks.sum())}
+        (out / "selected.json").write_text(json.dumps(result, indent=2))
     else:  # llm-smoke
         from uavmec.control.arbiter import LLMArbiter, MockLLMClient, RuleArbiter
         from uavmec.control.two_timescale import SlowLoop, run_episodes

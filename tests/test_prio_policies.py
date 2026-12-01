@@ -102,3 +102,13 @@ def test_fault_injector_adds_latency_and_invalid_answers():
 
     with pytest.raises(ValueError):
         json.loads(text)
+
+
+def test_fault_injector_timeout_rate():
+    from uavmec.control.arbiter import FaultInjector, MockLLMClient
+
+    inj = FaultInjector(MockLLMClient(latency_s=0.5), timeout_rate=1.0, seed=0)
+    assert inj.complete("x")[1] == pytest.approx(3.0)  # 0.5 + 2.5 s: a timeout for the runtime
+    inj = FaultInjector(MockLLMClient(latency_s=0.5), timeout_rate=0.25, invalid_rate=0.25, seed=3)
+    lats = [inj.complete("x")[1] for _ in range(400)]
+    assert 0.18 < np.mean(np.array(lats) > 2.9) < 0.32

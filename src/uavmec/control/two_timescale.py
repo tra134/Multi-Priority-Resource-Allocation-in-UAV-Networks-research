@@ -63,7 +63,7 @@ def run_episodes(env, learner, seeds, loop: SlowLoop):
     rows, slot_recs = [], []
     for seed in seeds:
         obs, info = env.reset(seed=seed)
-        state, hist = info["state"], []
+        state, hist, win = info["state"], [], info.get("ood")
         rt = ArbiterRuntime(fallback_rule=fallback, force_edf=True)
         lam_start = getattr(loop.arbiter, "lam", np.nan) if loop.kind == "pd" else np.nan
         n_trig = n_calls = viol = n_dir = 0
@@ -111,6 +111,8 @@ def run_episodes(env, learner, seeds, loop: SlowLoop):
                               "class_first": d.class_first})
             m_t = _miss_frac(info["outcomes"])
         s = summarize_prio(hist, cfg.class_weights)
+        we = [] if win is None else [o for t in range(win["start"], win["start"] + win["length"])
+                                     for o in hist[t] if o.task_class == 0]
         if loop.kind == "pd":
             e_tasks = [o for slot in hist for o in slot if o.task_class == 0]
             if e_tasks:
@@ -119,5 +121,7 @@ def run_episodes(env, learner, seeds, loop: SlowLoop):
                      "success_I": s["success_I"], "success_N": s["success_N"], "miss_E": s["miss_E"],
                      "n_E": s["n_E"], "violations": viol, "n_directive_slots": n_dir, "n_triggers": n_trig,
                      "n_calls": n_calls, "n_fallbacks": rt.n_fallbacks, "lam_start": lam_start,
+                     "window_success_E": sum(o.success for o in we) / len(we) if we else float("nan"),
+                     "window_n_E": len(we),
                      "lam_end": getattr(loop.arbiter, "lam", np.nan) if loop.kind == "pd" else np.nan})
     return rows, slot_recs

@@ -85,3 +85,13 @@ def test_mappo_runs_without_slow_loop():
     lrn = make_learner("mappo", e, TCFG, fos=False, seed=0)
     rows, slots = run_episodes(e, lrn, SEEDS[:1], SlowLoop("none"))
     assert 0.0 <= rows[0]["ws"] <= 1.0 and np.isnan(slots[0]["u"])
+
+
+def test_rows_report_window_emergency_success_under_ood():
+    e = LinMECEnv(load_config("configs/lin2025_v3_3.yaml", ood_scenario="cpu_drop"), sic=True, mode="POS")
+    lrn = make_learner("fast_loop", e, TCFG, fos=False, seed=0)
+    rows, _ = run_episodes(e, lrn, SEEDS, SlowLoop("none"))
+    assert all("window_success_E" in r and "window_n_E" in r for r in rows)
+    e0, lrn0 = setup()
+    rows0, _ = run_episodes(e0, lrn0, SEEDS[:1], SlowLoop("none"))
+    assert np.isnan(rows0[0]["window_success_E"]) and rows0[0]["window_n_E"] == 0

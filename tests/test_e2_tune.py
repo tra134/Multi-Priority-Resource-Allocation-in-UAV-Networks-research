@@ -59,3 +59,33 @@ def test_end_to_end_tiny(tmp_path):
     sm = json.loads((tmp_path / "s" / "smoke.json").read_text())
     man = json.loads((tmp_path / "s" / "manifest.json").read_text())
     assert sm["n_calls"] == 15 and sm["violations"] == 0 and man["llm_client"] == "mock"
+
+
+def test_select_e3_rule():
+    t = _load("e2t", "e2_tune.py")
+    df = pd.DataFrame({"ws": [0.44, 0.425, 0.43, 0.40], "success_E": [0.15, 0.20, 0.20, 0.50]})
+    assert t.select_e3(df, 0.433) == 1  # qualified: ws >= 0.423; highest E, first listed on a tie
+    assert t.select_e3(pd.DataFrame({"ws": [0.3, 0.35], "success_E": [0.5, 0.1]}), 0.433) == 1  # none: highest WS
+    assert len(t.LLM_GRID) == 6 and t.LLM_PACING == {"min_interval_s": 0.5, "retry_429_s": (1.0, 2.0)}
+
+
+def test_reselect_and_llm_grid_with_mock(tmp_path):
+    train = _load("tr", "train.py")
+    run = tmp_path / "fl"
+    assert train.main(["--algo", "fast_loop", "--seed", "0", "--episodes", "2", "--set", "eval_episodes=1",
+                       "--env-config", str(ROOT / "configs" / "lin2025_v3_3.yaml"), "--out", str(run)]) == 0
+    t = _load("e2t", "e2_tune.py")
+    kw = ["--n-seeds", "2", "--workers", "1"]
+    assert t.main(["baseline", "--out", str(tmp_path / "b"), "--runs", str(run), *kw]) == 0
+    thr = str(tmp_path / "b" / "thresholds.json")
+    assert t.main(["rule", "--out", str(tmp_path / "r"), "--runs", str(run), "--thresholds", thr, *kw]) == 0
+    assert t.main(["reselect", "--out", str(tmp_path / "s"), "--baseline", str(tmp_path / "b"), "--grid-dirs",
+                   str(tmp_path / "r"), *kw]) == 0
+    sel = json.loads((tmp_path / "s" / "selected_rule.json").read_text())
+    assert {"a_I", "a_N", "r", "success_E", "qualified"} <= set(sel)
+    assert t.main(["llm", "--out", str(tmp_path / "l"), "--runs", str(run), "--thresholds", thr, "--baseline",
+                   str(tmp_path / "b"), "--rule-selected", str(tmp_path / "s" / "selected_rule.json"), "--mock",
+                   *kw]) == 0
+    g = pd.read_csv(tmp_path / "l" / "grid.csv")
+    assert len(g) == 6 and (g.violations == 0).all()
+    assert json.loads((tmp_path / "l" / "manifest.json").read_text())["llm_client"] == "mock"

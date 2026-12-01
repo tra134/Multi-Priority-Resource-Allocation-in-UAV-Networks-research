@@ -226,15 +226,25 @@ class FaultInjector:
     """S5 (design 14.6): wraps any client; adds latency and replaces answers by invalid text with probability
     invalid_rate. Local, no API cost; used only in the OOD evaluation."""
 
-    def __init__(self, inner, extra_latency_s: float = 0.0, invalid_rate: float = 0.0, seed: int = 0):
+    TIMEOUT_EXTRA_S = 2.5  # spec 18.9: an injected timeout adds 2.5 s (L > 2 slots)
+
+    def __init__(self, inner, extra_latency_s: float = 0.0, invalid_rate: float = 0.0, seed: int = 0,
+                 timeout_rate: float = 0.0):
+        """Per call one uniform u: u < timeout_rate -> +2.5 s latency (timeout); timeout_rate <= u <
+        timeout_rate + invalid_rate -> invalid text. extra_latency_s is added to every call."""
         self.inner, self.extra, self.invalid_rate = inner, float(extra_latency_s), float(invalid_rate)
+        self.timeout_rate = float(timeout_rate)
         self.rng = np.random.default_rng(seed)
 
     def complete(self, prompt: str) -> tuple[str, float]:
         text, lat = self.inner.complete(prompt)
-        if self.rng.uniform() < self.invalid_rate:
+        u = self.rng.uniform()
+        lat = float(lat) + self.extra
+        if u < self.timeout_rate:
+            lat += self.TIMEOUT_EXTRA_S
+        elif u < self.timeout_rate + self.invalid_rate:
             text = '{"alpha_cap": "broken"'
-        return text, float(lat) + self.extra
+        return text, lat
 
 
 class LLMArbiter:

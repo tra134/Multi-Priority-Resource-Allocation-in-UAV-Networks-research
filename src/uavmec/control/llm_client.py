@@ -47,7 +47,9 @@ def _requests_transport(url, headers, payload, timeout):
 class OpenAICompatClient:
     def __init__(self, base_url: str, api_key: str, model: str, *, timeout_s: float = 2.5, max_tokens: int = 200,
                  temperature: float = 0.0, cache_dir=None, transport=None, clock=time.perf_counter,
-                 system: str = SYSTEM):
+                 system: str = SYSTEM, sleep=time.sleep, min_interval_s: float = 0.0, retry_429_s=()):
+        """min_interval_s: wall-clock pacing between request starts; retry_429_s: back-off waits before each retry
+        after HTTP 429 (spec 18.9: 0.5 s and (1.0, 2.0)). Waits are not part of the returned latency."""
         self.url = base_url.rstrip("/") + "/chat/completions"
         self._key = api_key
         self.model, self.timeout, self.max_tokens, self.temperature = model, float(timeout_s), int(max_tokens), \
@@ -56,7 +58,9 @@ class OpenAICompatClient:
         if self.cache_dir is not None:
             self.cache_dir.mkdir(parents=True, exist_ok=True)
         self.transport = transport or _requests_transport
-        self.clock, self.system = clock, system
+        self.clock, self.system, self.sleep = clock, system, sleep
+        self.min_interval, self.retry_429 = float(min_interval_s), tuple(float(x) for x in retry_429_s)
+        self._last_start: float | None = None
         self.log: list[dict] = []
 
     @classmethod
@@ -85,29 +89,44 @@ class OpenAICompatClient:
                              "key": key})
             return rec["text"], float(rec["latency_s"])
         headers = {"Authorization": f"Bearer {self._key}", "Content-Type": "application/json"}
-        t0 = self.clock()
-        try:
-            resp = self.transport(self.url, headers, self._payload(prompt), self.timeout)
-            lat = self.clock() - t0
-            text = resp["choices"][0]["message"]["content"] or ""
-            usage = resp.get("usage") or {}
-        except TimeoutError:
-            self.log.append({"cached": False, "error": "TimeoutError", "latency_s": self.timeout, "key": key})
-            return "", self.timeout
-        except (OSError, ValueError, KeyError, IndexError, TypeError, RuntimeError) as e:  # failed decision -> rule
-            # requests' errors are OSError subclasses; malformed responses raise KeyError/IndexError/TypeError
-            lat = self.clock() - t0
-            status = getattr(getattr(e, "response", None), "status_code", None)  # e.g. 429 (P-043)
-            self.log.append({"cached": False, "error": type(e).__name__, "http_status": status, "latency_s": lat,
-                             "key": key})
-            return "", lat
+        waited, retries = 0.0, 0
+        while True:
+            if self._last_start is not None and self.min_interval > 0:
+                w = self._last_start + self.min_interval - self.clock()
+                if w > 0:
+                    self.sleep(w)
+                    waited += w
+            t0 = self.clock()
+            self._last_start = t0
+            try:
+                resp = self.transport(self.url, headers, self._payload(prompt), self.timeout)
+                lat = self.clock() - t0
+                text = resp["choices"][0]["message"]["content"] or ""
+                usage = resp.get("usage") or {}
+                break
+            except TimeoutError:
+                self.log.append({"cached": False, "error": "TimeoutError", "http_status": None,
+                                 "latency_s": self.timeout, "wait_s": waited, "retries": retries, "key": key})
+                return "", self.timeout
+            except (OSError, ValueError, KeyError, IndexError, TypeError, RuntimeError) as e:  # failed -> rule
+                # requests' errors are OSError subclasses; malformed responses raise KeyError/IndexError/TypeError
+                lat = self.clock() - t0
+                status = getattr(getattr(e, "response", None), "status_code", None)  # e.g. 429 (P-043)
+                if status == 429 and retries < len(self.retry_429):
+                    self.sleep(self.retry_429[retries])
+                    waited += self.retry_429[retries]
+                    retries += 1
+                    continue
+                self.log.append({"cached": False, "error": type(e).__name__, "http_status": status,
+                                 "latency_s": lat, "wait_s": waited, "retries": retries, "key": key})
+                return "", lat
         rec = {"text": text, "latency_s": lat, "served_model": resp.get("model"),
                "prompt_tokens": usage.get("prompt_tokens"), "completion_tokens": usage.get("completion_tokens"),
                "total_tokens": usage.get("total_tokens")}
         if path is not None:
             path.write_text(json.dumps(rec))
         self.log.append({**{k: v for k, v in rec.items() if k != "text"}, "cached": False, "error": None,
-                         "key": key})
+                         "http_status": None, "wait_s": waited, "retries": retries, "key": key})
         return text, lat
 
 

@@ -117,3 +117,64 @@ def test_http_status_is_logged(tmp_path):
     c = client(tmp_path, Transport(exc=HTTPError()))
     assert c.complete("p") == ("", pytest.approx(0.6))
     assert c.log[-1]["error"] == "HTTPError" and c.log[-1]["http_status"] == 429
+
+
+class FakeTime:
+    def __init__(self):
+        self.t, self.slept = 0.0, []
+
+    def clock(self):
+        return self.t
+
+    def sleep(self, dt):
+        self.slept.append(dt)
+        self.t += dt
+
+
+class TimedTransport(Transport):
+    """Each attempt takes `dur` seconds of fake time; the first `n429` attempts answer HTTP 429."""
+
+    def __init__(self, ft, dur=0.3, n429=0):
+        super().__init__()
+        self.ft, self.dur, self.n429 = ft, dur, n429
+
+    def __call__(self, url, headers, payload, timeout):
+        self.ft.t += self.dur
+        if len(self.calls) < self.n429:
+            self.calls.append(payload)
+            e = OSError("429")
+            e.response = type("R", (), {"status_code": 429})()
+            raise e
+        return super().__call__(url, headers, payload, timeout)
+
+
+def paced(tmp_path, ft, tr):
+    return OpenAICompatClient("https://example.invalid/v1", KEY, "m", cache_dir=tmp_path / "c", transport=tr,
+                              clock=ft.clock, sleep=ft.sleep, min_interval_s=0.5, retry_429_s=(1.0, 2.0))
+
+
+def test_min_interval_pacing_not_counted_in_latency(tmp_path):
+    ft = FakeTime()
+    c = paced(tmp_path, ft, TimedTransport(ft, dur=0.1))
+    _t, lat1 = c.complete("a")
+    _t, lat2 = c.complete("b")  # starts 0.1 s after the first start -> waits 0.4 s
+    assert lat1 == pytest.approx(0.1) and lat2 == pytest.approx(0.1)
+    assert ft.slept == [pytest.approx(0.4)] and c.log[-1]["wait_s"] == pytest.approx(0.4)
+
+
+def test_429_retried_and_backoff_excluded_from_latency(tmp_path):
+    ft = FakeTime()
+    tr = TimedTransport(ft, dur=0.3, n429=2)
+    c = paced(tmp_path, ft, tr)
+    text, lat = c.complete("x")
+    assert json.loads(text) == ANSWER and lat == pytest.approx(0.3)
+    assert c.log[-1]["retries"] == 2 and c.log[-1]["error"] is None
+    assert 1.0 in [pytest.approx(s) for s in ft.slept] and 2.0 in [pytest.approx(s) for s in ft.slept]
+
+
+def test_429_after_retries_is_a_failure(tmp_path):
+    ft = FakeTime()
+    c = paced(tmp_path, ft, TimedTransport(ft, dur=0.3, n429=5))
+    text, lat = c.complete("x")
+    assert text == "" and lat == pytest.approx(0.3)
+    assert c.log[-1]["http_status"] == 429 and c.log[-1]["retries"] == 2
