@@ -330,3 +330,145 @@ def cheapest_success_energy(cfg, sizes, deadlines, gains) -> np.ndarray:
     cand = np.concatenate([np.where(local[0] > 0, e_loc[0], np.inf)[:, None], cand], axis=1)
     best = cand.min(axis=1)
     return np.where(np.isfinite(best), best, np.nan)
+
+
+# ----------------------------------------------------------------------------------------- UB-H-prio (design 14.2)
+def _prio_prepare(sizes, deadlines, gains, *, c_cyc, f_sensor_hz, kappa, f_c, bw_hz, p_max_w, noise_w, rate_req_bps):
+    """UB-H quantities with the UAV CPU rate per (slot, UAV): proc (H, N, K), elig (H, N, K), eL (H, N), eO (H, N, K).
+
+    Same definitions as _ubh_prepare (design 11.3) with p_{t,n,k} = c_cyc C / f_c[t, k]; f_c scalar or (H, K)."""
+    c = np.asarray(sizes, dtype=float)
+    d = np.asarray(deadlines, dtype=float)
+    h, n = c.shape
+    g = np.asarray(gains, dtype=float)
+    if g.ndim == 2:
+        g = np.broadcast_to(g, (h, *g.shape))
+    k = g.shape[2]
+    fc = np.broadcast_to(np.asarray(f_c, dtype=float), (h, k)) if np.ndim(f_c) else np.full((h, k), float(f_c))
+    local = (c * c_cyc / f_sensor_hz <= d).astype(float)
+    rmax = bw_hz * np.log2(1.0 + g * p_max_w / noise_w)
+    proc = c[:, :, None] * c_cyc / fc[:, None, :]
+    elig = (rmax >= rate_req_bps) & (c[:, :, None] / rmax + proc <= d[:, :, None])
+    slack = d[:, :, None] - proc
+    with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+        r_req = np.maximum(rate_req_bps, c[:, :, None] / slack)
+        p_min = (np.exp2(r_req / bw_hz) - 1.0) * noise_w / g
+        e_off = p_min * c[:, :, None] / r_req
+    elig = elig & (slack > 0) & (p_min <= p_max_w * (1.0 + _TOL))
+    e_off = np.where(elig, e_off, 0.0)
+    e_loc = kappa * f_sensor_hz**2 * c_cyc * c
+    orders = [sorted(range(n), key=lambda i, t=t: (d[t, i], i)) for t in range(h)]
+    return d, local, proc, elig, orders, e_loc, e_off
+
+
+def ubh_prio_arrays_flag(sizes, deadlines, gains, classes, weights, *, c_cyc, f_sensor_hz, kappa, f_c, bw_hz,
+                         p_max_w, noise_w, rate_req_bps, budget_j,
+                         time_limit=DEFAULT_TIME_LIMIT_S) -> tuple[float, bool]:
+    """UB-H-prio of one episode as (weighted optimum, optimal). UB-H (design 11.3) with objective
+    sum w_{class} (y + sum_k x). Valid for the EDF and the class-first UAV scheduler and for any directive: the EDF
+    cumulative test is necessary for every single-CPU schedule with releases >= 0 (design 14.2). On a time limit the
+    dual bound is returned (a valid upper bound), flagged optimal=False."""
+    d, local, proc, elig, orders, e_loc, e_off = _prio_prepare(
+        sizes, deadlines, gains, c_cyc=c_cyc, f_sensor_hz=f_sensor_hz, kappa=kappa, f_c=f_c, bw_hz=bw_hz,
+        p_max_w=p_max_w, noise_w=noise_w, rate_req_bps=rate_req_bps,
+    )
+    h, n, k = elig.shape
+    w = np.asarray(weights, dtype=float)[np.asarray(classes, dtype=int)]  # (H, N)
+    ny = h * n
+
+    def xi(t, i, u):
+        return ny + (t * n + i) * k + u
+
+    nv = ny + h * n * k
+    cost = -np.concatenate([w.ravel(), np.repeat(w.ravel(), k)])
+    ub_ = np.concatenate([local.ravel(), elig.astype(float).ravel()])
+    rows, hi = [], []
+    for t in range(h):
+        for i in range(n):
+            r = np.zeros(nv)
+            r[t * n + i] = 1.0
+            r[xi(t, i, 0):xi(t, i, 0) + k] = 1.0
+            rows.append(r)
+            hi.append(1.0)
+        for u in range(k):
+            big_m = float(proc[t, :, u].sum())
+            for pos, j in enumerate(orders[t]):
+                r = np.zeros(nv)
+                for i in orders[t][:pos + 1]:
+                    r[xi(t, i, u)] += proc[t, i, u]
+                r[xi(t, j, u)] += big_m
+                rows.append(r)
+                hi.append(float(d[t, j]) + big_m)
+    for i in range(n):
+        r = np.zeros(nv)
+        for t in range(h):
+            r[t * n + i] = e_loc[t, i] * _E_SCALE
+            for u in range(k):
+                r[xi(t, i, u)] = e_off[t, i, u] * _E_SCALE
+        rows.append(r)
+        hi.append(float(budget_j) * _E_SCALE)
+    res = milp(cost, constraints=LinearConstraint(np.array(rows), -np.inf, np.array(hi)), integrality=np.ones(nv),
+               bounds=Bounds(np.zeros(nv), ub_), options={"time_limit": float(time_limit)})
+    if res.success:
+        return float(-res.fun), True
+    if getattr(res, "status", None) == 1:
+        db = getattr(res, "mip_dual_bound", None)
+        return (float(-db) if db is not None and np.isfinite(db) else float(w.sum())), False
+    raise RuntimeError(f"UB-H-prio MILP failed: {res.message}")
+
+
+def ubh_prio_arrays(sizes, deadlines, gains, classes, weights, **kw) -> float:
+    """UB-H-prio weighted optimum of one episode; see ubh_prio_arrays_flag."""
+    return ubh_prio_arrays_flag(sizes, deadlines, gains, classes, weights, **kw)[0]
+
+
+def ubh_prio_bruteforce(sizes, deadlines, gains, classes, weights, *, c_cyc, f_sensor_hz, kappa, f_c, bw_hz,
+                        p_max_w, noise_w, rate_req_bps, budget_j) -> float:
+    """Reference: enumerate (K+2)^(N H) choices per task (0 skip, 1 local, 2+u UAV u). For tests only."""
+    d, local, proc, elig, orders, e_loc, e_off = _prio_prepare(
+        sizes, deadlines, gains, c_cyc=c_cyc, f_sensor_hz=f_sensor_hz, kappa=kappa, f_c=f_c, bw_hz=bw_hz,
+        p_max_w=p_max_w, noise_w=noise_w, rate_req_bps=rate_req_bps,
+    )
+    h, n, k = elig.shape
+    w = np.asarray(weights, dtype=float)[np.asarray(classes, dtype=int)]
+    best = 0.0
+    for ch in itertools.product(range(k + 2), repeat=h * n):
+        a = np.array(ch).reshape(h, n)
+        ok, spent = True, np.zeros(n)
+        for t in range(h):
+            for i in range(n):
+                v = a[t, i]
+                if v == 1:
+                    ok = ok and local[t, i] > 0
+                    spent[i] += e_loc[t, i]
+                elif v >= 2:
+                    ok = ok and bool(elig[t, i, v - 2])
+                    spent[i] += e_off[t, i, v - 2]
+            for u in range(k):
+                acc = 0.0
+                for i in orders[t]:
+                    if a[t, i] == u + 2:
+                        acc += proc[t, i, u]
+                        if acc > d[t, i]:
+                            ok = False
+            if not ok:
+                break
+        if ok and bool(np.all(spent <= budget_j + _TOL)):
+            best = max(best, float(w[a > 0].sum()))
+    return best
+
+
+def ubh_prio_episode_flag(cfg, slots, *, budget_j, time_limit=DEFAULT_TIME_LIMIT_S) -> tuple[float, bool]:
+    """(UB-H-prio, optimal) of one env-v3.3 episode. slots: per slot (sizes, deadlines, gains, classes, f_c_now (K,))
+    recorded before acting."""
+    st = [np.stack([np.asarray(s[j], dtype=float) for s in slots]) for j in range(5)]
+    return ubh_prio_arrays_flag(
+        st[0], st[1], st[2], st[3].astype(int), cfg.class_weights, c_cyc=cfg.c_cyc, f_sensor_hz=cfg.f_sensor_hz,
+        kappa=cfg.kappa, f_c=st[4], bw_hz=cfg.subcarrier_bw_hz, p_max_w=cfg.p_max_w, noise_w=cfg.noise_w,
+        rate_req_bps=cfg.rate_req_bps, budget_j=budget_j, time_limit=time_limit,
+    )
+
+
+def ubh_prio_episode(cfg, slots, *, budget_j) -> float:
+    """UB-H-prio weighted optimum of one env-v3.3 episode; see ubh_prio_episode_flag."""
+    return ubh_prio_episode_flag(cfg, slots, budget_j=budget_j)[0]

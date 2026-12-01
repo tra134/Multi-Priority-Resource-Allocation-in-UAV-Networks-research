@@ -678,3 +678,17 @@ Variants 3-6 use the weights of variant 2. Training: variants 1 and 2, 3 trainin
 
 ### 18.5 Open before implementation
 Design 14.11: O-16 (weights and shares), O-17 (H-E1/H-E2 thresholds), O-18 (training with randomised directives or not), O-19 (real-LLM budget). Their answers are appended here before code.
+
+### 18.6 HUMAN decisions O-16..O-19 (2026-12-01, before any env-v3.3 code; TE-146)
+- **O-16:** shares 0.2 / 0.3 / 0.5, weights 3 / 2 / 1, deadline bands 5-15 / 15-30 / 30-50 ms, as in 14.1.
+- **O-17:** H-E1 +3.0 pp and H-E2 +2.0 pp as written in 18.2, both with the added condition that the network-wide weighted objective of the slow-loop variant is **not lower than the fast loop alone** (variant 2): mean paired difference in WS >= 0 on the same episodes (the total class-weighted reward of an episode is 4 sum_success w - sum w, affine in WS for a fixed task stream, so the two are equivalent). Results on 7000-7099 are reported whether they pass or not.
+- **O-18:** no training with randomised directives; variants 3-6 reuse the variant-2 checkpoints (18.3).
+- **O-19:** real LLM budget approved for E2/E3: about 100 calls per periodic evaluation and about 50 per triggered evaluation of 100 cycles; a small "Flash/Mini" class model with structured JSON output; every response cached on disk. S5 uses the local fault injector (no API cost). No real call in E1.
+
+### 18.7 E1 non-learning check: amendment and fixed policy set (2026-12-01, before the E1 run; HUMAN request)
+- **Amendment to 18.1 (HUMAN request 2026-12-01):** the E1 check also runs the OOD scenarios O1-O3 on **calibration** seeds 1000-1099, with non-learning policies and the bound only. These numbers are descriptive; nothing learned, no trigger threshold and no arbiter parameter is fitted on them. The fresh test 7000-7099 stays unopened. Risk (stated): the rule arbiter's grid is written in E2 after these numbers are known.
+- **Policies (fixed now):** LocalComputing, MyopicGreedy, InformedEDFGreedy, OpportunisticPaced(1.5, 2) (F-18 fixed best), DecOpportunisticPaced(1.5, 2), DecOpportunisticPaced(2, 2) (D2 tuned), DecOpportunisticPacedPrio(2, 2, s) for s in {1.5, 2, 3}, OpportunisticPacedPrio(1.5, 2, s, order) for (s, order) in {1, 1.5, 2, 3} x {edf, class} without (1, edf) (equal to OpportunisticPaced(1.5, 2)); plus "RandomDirected" (RandomPolicy through PrioShield with a random alpha and a random valid directive every slot) for the stop rule only. All other policies run with the default directive, unshielded (as in F-21/F-23).
+- **Gate (18.4 (d), per mode):** best heuristic = the policy (RandomDirected excluded) with the highest mean WS in that mode; gap = mean (WS_UB-H-prio - WS_best) over episodes, paired percentile bootstrap 95% CI (10 000 resamples, RNG seed 0). **Pass iff the nominal gap >= 5.0 pp with CI lower bound > 0** (the registered gate); the OOD gaps are reported per scenario, not part of the pass rule. Also reported: Emergency success inside the OOD window slots, best decentralised policy and the information gap.
+- **eps_E (18.4 (c)):** the nominal Emergency miss rate of the best informed (centralised) heuristic, rounded up to a multiple of 0.05.
+- **Stop rule (18.4 (a)):** any policy's weighted successes above UB-H-prio in an episode (tolerance 1e-9) stops the run and is reported.
+- Script `scripts/e1_gate.py`, output `results/e1_gate_<date>/` (per_episode.csv, summary.csv, gate.json, manifest.json).

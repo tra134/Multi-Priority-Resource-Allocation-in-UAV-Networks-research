@@ -428,6 +428,9 @@ class DecOpportunisticPaced(Policy):
         self.margin, self.pacing = float(margin), float(pacing)
         self.name = f"DecOpportunisticPaced(m={self.margin:g},k={self.pacing:g})"
 
+    def _factor(self, env, n: int) -> float:
+        return self.pacing
+
     def act(self, env, obs, rng):
         cfg, m = env.cfg, _n_sub(env)
         if cfg.uav_compute_hz is None or cfg.sensor_energy_budget_j is None:
@@ -436,7 +439,7 @@ class DecOpportunisticPaced(Policy):
         acts = []
         for n in range(len(obs)):
             c, d, e_n = float(env.task_sizes[n]), float(env.task_deadlines[n]), float(env.battery[n])
-            allowance = self.pacing * e_n / left
+            allowance = self._factor(env, n) * e_n / left
             g = _own_gain(env, n)
             k = _dec_target(env, n)
             act = SensorAction(k + 1, 0, 0.0, 0.0)  # skip
@@ -456,6 +459,93 @@ class DecOpportunisticPaced(Policy):
                 act = SensorAction(0, 0, 0.0, 0.0)
             acts.append(act)
         return acts
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# env-v3.3 multi-priority heuristics (docs/extension_design.md 14.7, spec 18.3). Class c in {0 E, 1 I, 2 N} is a task
+# attribute in the sensor's own observation. Per-class pacing factor k_c = k / s^c (s >= 1; s = 1: class-agnostic).
+# ---------------------------------------------------------------------------------------------------------------
+
+def _class_of(env, n: int) -> int:
+    return int(env.task_classes[n]) if getattr(env.cfg, "priority_classes", False) else 2
+
+
+class DecOpportunisticPacedPrio(DecOpportunisticPaced):
+    """Decentralised (information boundary of DecOpportunisticPaced plus the own task class): as
+    DecOpportunisticPaced(m, k) with the allowance k / s^c * E_n / (H - t) for an own task of class c."""
+
+    def __init__(self, margin: float = 2.0, pacing: float = 2.0, s: float = 2.0):
+        super().__init__(margin, pacing)
+        if not s >= 1.0:
+            raise ValueError("s must be >= 1")
+        self.s = float(s)
+        self.name = f"DecOpportunisticPacedPrio(m={self.margin:g},k={self.pacing:g},s={self.s:g})"
+
+    def _factor(self, env, n: int) -> float:
+        return self.pacing / self.s ** _class_of(env, n)
+
+
+class OpportunisticPacedPrio(Policy):
+    """Informed centralised (reads the global state, including the current UAV CPU rates env.uav_compute_hz_now):
+    OpportunisticPaced(m, k) (design 12.1) with the per-class allowance k / s^c * E_n / (H - t), the processing time
+    per UAV p_{n,k} = C c_cyc / f_k(t), and the admission order "edf" (D_n, n) or "class" (c_n, D_n, n). With s = 1,
+    order "edf" and nominal CPU rates it reproduces OpportunisticPaced(m, k) exactly."""
+
+    def __init__(self, margin: float = 1.5, pacing: float = 2.0, s: float = 2.0, order: str = "edf"):
+        if not (margin >= 1.0 and pacing > 0.0 and s >= 1.0) or order not in ("edf", "class"):
+            raise ValueError("need margin >= 1, pacing > 0, s >= 1, order in {edf, class}")
+        self.margin, self.pacing, self.s, self.order = float(margin), float(pacing), float(s), order
+        self.name = f"OpportunisticPacedPrio(m={self.margin:g},k={self.pacing:g},s={self.s:g},{order})"
+
+    def _proc(self, env) -> np.ndarray:
+        cfg = env.cfg
+        f = np.asarray(env.uav_compute_hz_now, float) if getattr(cfg, "priority_classes", False) else np.full(
+            _n_uavs(env), float(cfg.uav_compute_hz))
+        return np.asarray(env.task_sizes, float)[:, None] * cfg.c_cyc / f[None, :]
+
+    def act(self, env, obs, rng):
+        cfg = env.cfg
+        c, d, g, e_loc, skip, e_rem = _e4_setup(env, self.name)
+        n_s, k_n, m = len(obs), _n_uavs(env), _n_sub(env)
+        proc = self._proc(env)
+        t_loc_ok = _local_ok(env)
+        left = max(1, cfg.n_slots - env.t)
+        cls = [_class_of(env, n) for n in range(n_s)]
+        key = (lambda i: (d[i], i)) if self.order == "edf" else (lambda i: (cls[i], d[i], i))
+        sub_use = np.zeros((k_n, m), dtype=int)
+        accepted: list[list[int]] = [[] for _ in range(k_n)]
+        arr_of: dict[int, float] = {}
+        out = list(skip)
+        for n in sorted(range(n_s), key=key):
+            allowance = self.pacing / self.s ** cls[n] * e_rem[n] / left
+            best = None  # (completion, k, power, arrival)
+            for k in range(k_n):
+                if d[n] - proc[n, k] <= 0:
+                    continue
+                r_req = max(cfg.rate_req_bps, c[n] / (d[n] - proc[n, k]))
+                with np.errstate(over="ignore"):
+                    p_min = (float(np.exp2(np.float64(r_req) / cfg.subcarrier_bw_hz)) - 1.0) * cfg.noise_w / g[n, k]
+                if p_min > cfg.p_max_w:
+                    continue
+                p = min(cfg.p_max_w, self.margin * p_min)
+                arr = c[n] / float(_alone_rate(env, g[n, k], p))
+                if p * arr > e_rem[n] or p * arr > allowance:
+                    continue
+                ids = accepted[k] + [n]
+                arrs = np.array([arr_of[i] for i in accepted[k]] + [arr])
+                comp, served = edf_schedule(arrs, proc[ids, k], d[ids])
+                if served.all() and (best is None or comp[-1] < best[0]):
+                    best = (float(comp[-1]), k, p, arr)
+            if best is not None:
+                _, k, p, arr = best
+                sub = int(np.argmin(sub_use[k]))
+                sub_use[k, sub] += 1
+                accepted[k].append(n)
+                arr_of[n] = arr
+                out[n] = SensorAction(k + 1, sub, p / cfg.p_max_w, 1.0)
+            elif t_loc_ok[n] and e_loc[n] <= allowance:
+                out[n] = SensorAction(0, 0, 0.0, 0.0)
+        return out
 
 
 POLICIES = {

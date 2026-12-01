@@ -78,6 +78,8 @@ class LinMECEnv:
         self._uav_feat = 7 if cfg.uav_load_obs else 5
         # E-4 (design 11.2): the own block gets a sixth feature, the remaining fraction of the cycle
         self._sensor_feat = 6 if cfg.sensor_energy_budget_j is not None else 5  # E-4
+        if cfg.priority_classes:  # E-17 (design 14.1): one-hot class (E, I, N) appended to the own block
+            self._sensor_feat += 3
         self.obs_dim = self._sensor_feat + self._uav_feat * cfg.n_uavs
         self.state_dim = self._sensor_feat * cfg.n_sensors + self._uav_feat * cfg.n_uavs
         self.prev_uav_arrivals = np.zeros(cfg.n_uavs)  # A-49: tasks that entered each UAV queue last slot
@@ -92,6 +94,12 @@ class LinMECEnv:
         self.battery = np.zeros(cfg.n_sensors)
         self.uav_battery = np.zeros(cfg.n_uavs)
         self.channel_gain = np.zeros((cfg.n_sensors, cfg.n_uavs))
+        # env-v3.3 (design 14.1, 14.6). Without priority classes these stay inert (env-v3.2e unchanged).
+        self.task_classes = np.full(cfg.n_sensors, 2, dtype=int)  # E-5 (all Normal when classes are off)
+        self.uav_compute_hz_now = np.full(cfg.n_uavs, np.nan if cfg.uav_compute_hz is None else cfg.uav_compute_hz)
+        self.directive = None  # E-13: the active slow-loop directive (only class_first is read here)
+        self._class_rng = np.random.default_rng(0)
+        self._ood = None  # E-16 ground truth: metrics only, never in obs/state (Rule 4)
 
     # ------------------------------------------------------------------ helpers
     def _sample_uav_positions(self) -> np.ndarray:
@@ -114,6 +122,36 @@ class LinMECEnv:
         )
         if self.s3 is not None:  # S-3 A1-const (other variants: unchanged)
             self.channel_gain = self.s3.channel_gain(self.channel_gain)
+        if self.cfg.priority_classes:
+            self._prio_slot()
+
+    def _in_window(self) -> bool:
+        o = self._ood
+        return o is not None and o["start"] <= self.t < o["start"] + o["length"]
+
+    def _prio_slot(self) -> None:
+        """env-v3.3 (design 14.1, 14.6): classes, class deadlines, OOD modifications of slot self.t.
+
+        The main RNG is not used here, so sizes, positions and the uniform deadline draw equal env-v3.2e.
+        """
+        cfg = self.cfg
+        u = self._class_rng.uniform(size=cfg.n_sensors)  # E-5: one uniform per sensor and slot
+        scen = cfg.ood_scenario if self._in_window() else None
+        shares = np.asarray(cfg.class_shares, dtype=float)
+        if scen == "emergency_surge":  # O1: (0.60, 0.15, 0.25); the same uniforms, so tasks are only promoted
+            shares = np.array([0.60, 0.15, 0.25])
+        self.task_classes = np.minimum(np.searchsorted(np.cumsum(shares), u, side="right"), 2).astype(int)
+        frac = (self.task_deadlines - cfg.deadline_min_s) / (cfg.deadline_max_s - cfg.deadline_min_s)
+        bands = np.asarray(cfg.class_deadline_bands_s, dtype=float)
+        lo, hi = bands[self.task_classes, 0], bands[self.task_classes, 1]
+        self.task_deadlines = lo + frac * (hi - lo)  # E-6: affine map of the A-33 draw into the class band
+        self.uav_compute_hz_now = np.full(cfg.n_uavs, float(cfg.uav_compute_hz))
+        if scen == "cpu_drop":  # O2: one UAV at half CPU
+            self.uav_compute_hz_now[self._ood["uav"]] *= 0.5
+        elif scen == "load_concentration":  # O3: sizes x 1.5 (clip) for the sensors nearest to the drawn UAV
+            d = np.linalg.norm(self.sensor_pos[:, None, :] - self.uav_pos[None, :, :], axis=2)
+            hot = np.argmin(d, axis=1) == self._ood["uav"]
+            self.task_sizes = np.where(hot, np.minimum(1.5 * self.task_sizes, cfg.task_max_bits), self.task_sizes)
 
     def _state_vector(self) -> np.ndarray:
         cfg = self.cfg
@@ -132,6 +170,8 @@ class LinMECEnv:
             sensors = np.concatenate(
                 [sensors, np.full((cfg.n_sensors, 1), (cfg.n_slots - self.t) / cfg.n_slots)], axis=1
             )
+        if cfg.priority_classes:  # E-17: one-hot class
+            sensors = np.concatenate([sensors, np.eye(3)[self.task_classes]], axis=1)
         uavs = np.stack(
             [
                 self.uav_pos[:, 0] / cfg.area_m,
@@ -171,14 +211,17 @@ class LinMECEnv:
         arrivals = np.zeros(cfg.n_uavs)
         missed = np.zeros(cfg.n_uavs)
         busy = np.zeros(cfg.n_uavs)
+        class_first = bool(cfg.priority_classes and getattr(self.directive, "class_first", False))  # E-13
         for k in range(cfg.n_uavs):
             ids = [n for n, o in enumerate(outcomes) if o.mode == "offload" and o.uav == k and o.success]
             if not ids:
                 continue
+            f_k = float(self.uav_compute_hz_now[k]) if cfg.priority_classes else cfg.uav_compute_hz  # O2
             arr = np.array([outcomes[n].latency_s for n in ids])  # a_n = T0_n
-            proc = np.array([outcomes[n].size_bits * cfg.c_cyc / cfg.uav_compute_hz for n in ids])
+            proc = np.array([outcomes[n].size_bits * cfg.c_cyc / f_k for n in ids])
             ddl = np.array([outcomes[n].deadline_s for n in ids])
-            comp, served = edf_schedule(arr, proc, ddl)
+            prio = np.array([self.task_classes[n] for n in ids]) if class_first else None
+            comp, served = edf_schedule(arr, proc, ddl, priority=prio)
             arrivals[k] = len(ids)
             busy[k] = float(proc[served].sum())
             for j, n in enumerate(ids):
@@ -207,9 +250,25 @@ class LinMECEnv:
             self.battery = np.full(cfg.n_sensors, float(cfg.sensor_energy_budget_j))
         lo, hi = cfg.uav_battery_j
         self.uav_battery = self._rng.uniform(lo, hi, size=cfg.n_uavs)  # A-10
+        self.directive = None
+        self._ood = None
+        if cfg.priority_classes:  # E-5, E-16: separate substreams, the main RNG is untouched
+            self._class_rng = np.random.default_rng(None if seed is None else [int(seed), 5])
+            w_rng = np.random.default_rng(None if seed is None else [int(seed), 16])
+            start, uav = int(w_rng.integers(2, 6)), int(w_rng.integers(0, cfg.n_uavs))  # drawn always (pairing)
+            if cfg.ood_scenario is not None:
+                self._ood = {"scenario": cfg.ood_scenario, "start": start, "length": 3, "uav": uav}
         self._new_slot()
         obs, state = self._observations()
-        return obs, {"state": state}
+        info = {"state": state}
+        if self._ood is not None:
+            info["ood"] = dict(self._ood)  # metrics only
+        return obs, info
+
+    def set_directive(self, directive) -> None:
+        """E-13: set the slow-loop directive for the next step(s); here only its class_first flag is used (UAV
+        scheduler mode). alpha caps and the subcarrier reservation are enforced by the sensors' shield."""
+        self.directive = directive
 
     def _check_actions(self, actions: list[SensorAction]) -> None:
         cfg = self.cfg
@@ -306,6 +365,14 @@ class LinMECEnv:
         rewards = np.array(
             [cfg.reward_success if o.success else cfg.reward_fail for o in outcomes], dtype=float
         )
+        reserved_viol = 0
+        if cfg.priority_classes:  # E-5, E-7: class label and class-weighted reward
+            w = np.asarray(cfg.class_weights, dtype=float)
+            res = getattr(self.directive, "reserved_subcarriers", frozenset()) or frozenset()
+            for n, o in enumerate(outcomes):
+                o.task_class = int(self.task_classes[n])
+                reserved_viol += int(o.mode == "offload" and o.task_class != 0 and o.subcarrier in res)
+            rewards = rewards * w[self.task_classes]
         self.battery = energy.battery_update(self.battery, spent)  # Eq. 10
         uav_j = energy.uav_hover_energy(cfg.n_uavs, cfg.uav_hover_power_w, cfg.slot_s)  # A-13, A-37
         self.uav_battery = np.maximum(self.uav_battery - uav_j, 0.0)
@@ -313,4 +380,8 @@ class LinMECEnv:
         self._new_slot()
         obs, state = self._observations()
         info = {"outcomes": outcomes, "state": state, "uav_energy_j": uav_j}
+        if cfg.priority_classes:
+            info["reserved_violations"] = reserved_viol  # G-E4 check (design 14.3)
+        if self._ood is not None:
+            info["ood"] = dict(self._ood)  # metrics only
         return obs, rewards, False, self.t >= cfg.n_slots, info

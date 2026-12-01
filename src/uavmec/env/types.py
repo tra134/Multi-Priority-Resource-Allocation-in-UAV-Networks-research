@@ -40,3 +40,4 @@ class TaskOutcome:
     energy_j: float
     success: bool
     fail_reason: str | None
+    task_class: int | None = None  # E-5 (env-v3.3): 0 Emergency, 1 Important, 2 Normal; None without classes

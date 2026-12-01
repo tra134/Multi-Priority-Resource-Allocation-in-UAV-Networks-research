@@ -75,3 +75,19 @@ def bootstrap_ci(values: Sequence[float], n_boot: int = 2000, alpha: float = 0.0
     means = v[idx].mean(axis=1)
     lo, hi = np.quantile(means, [alpha / 2, 1 - alpha / 2])
     return float(lo), float(hi)
+
+
+def summarize_prio(slots: Sequence[Sequence[TaskOutcome]], weights) -> dict:
+    """env-v3.3 metrics of one episode (design 14.1, 14.8): weighted success WS = sum w_c 1[success] / sum w_c,
+    per-class success rates (nan for a class without tasks), the Emergency miss rate and the weighted reward
+    sum w_c (r_s 1[success] + r_f 1[fail]) is NOT computed here (it is affine in WS for a fixed task stream)."""
+    flat = [o for slot in slots for o in slot]
+    w = [float(x) for x in weights]
+    tot = sum(w[o.task_class] for o in flat)
+    out = {"weighted_success": sum(w[o.task_class] for o in flat if o.success) / tot if tot else float("nan")}
+    for c, name in enumerate("EIN"):
+        cls = [o for o in flat if o.task_class == c]
+        out[f"n_{name}"] = len(cls)
+        out[f"success_{name}"] = sum(o.success for o in cls) / len(cls) if cls else float("nan")
+    out["miss_E"] = 1.0 - out["success_E"] if out["n_E"] else float("nan")
+    return out

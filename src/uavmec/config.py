@@ -12,6 +12,11 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 # "proportional" = A-42 (lin-env-v1.1). "equal" and "sequential" = the S-3 rules N1-eq and N1-seq, audit tests
 # only (docs/lin2025_spec.md Section 14, T-6/T-11); never a default, not adopted assumptions.
 BANDWIDTH_SHARING = ("independent", "proportional", "equal", "sequential")
+OOD_SCENARIOS = ("emergency_surge", "cpu_drop", "load_concentration")  # E-16 (design 14.6)
+
+
+def _as_tuple(v):
+    return tuple(_as_tuple(x) for x in v) if isinstance(v, (list, tuple)) else v
 
 
 @dataclass(frozen=True)
@@ -59,6 +64,13 @@ class LinConfig:
     # E-4 (design 11.1): per-cycle energy budget (J) of every sensor, replaces the U(100, 400) kJ battery at reset.
     # None = v3.1 / v1.x, bit-identical. Requires uav_compute_hz (E-4 is built on env-v3.1).
     sensor_energy_budget_j: float | None = None  # E-4 (design 11.1)
+    # env-v3.3 (design 14.1, spec 18): priority classes E/I/N. False = env-v3.2e, bit-identical. Requires E-4.
+    priority_classes: bool = False  # E-5
+    class_shares: tuple = (0.2, 0.3, 0.5)  # E-5: shares of Emergency, Important, Normal (O-16)
+    class_deadline_bands_s: tuple = ((0.005, 0.015), (0.015, 0.030), (0.030, 0.050))  # E-6 (O-16)
+    class_weights: tuple = (3.0, 2.0, 1.0)  # E-7 (O-16)
+    # E-16 (design 14.6): OOD test scenario; None = in-distribution. Labels go to info["ood"] only (Rule 4).
+    ood_scenario: str | None = None
 
     def __post_init__(self) -> None:
         _validate(self)
@@ -108,6 +120,22 @@ def _validate(c: LinConfig) -> None:
             raise ValueError(f"sensor_energy_budget_j must be None or finite > 0, got {b!r}")
         if c.uav_compute_hz is None:
             raise ValueError("sensor_energy_budget_j requires uav_compute_hz (E-4 is built on env-v3.1)")
+    if c.priority_classes:  # E-5..E-7 (design 14.1)
+        if c.sensor_energy_budget_j is None:
+            raise ValueError("priority_classes requires sensor_energy_budget_j (env-v3.3 is built on env-v3.2e)")
+        sh = [float(x) for x in c.class_shares]
+        if len(sh) != 3 or min(sh) < 0 or abs(sum(sh) - 1.0) > 1e-9:
+            raise ValueError(f"class_shares must be 3 non-negative values summing to 1, got {c.class_shares!r}")
+        bands = [tuple(float(v) for v in b) for b in c.class_deadline_bands_s]
+        if len(bands) != 3 or any(not 0 < lo <= hi for lo, hi in bands):
+            raise ValueError(f"class_deadline_bands_s must be 3 bands 0 < lo <= hi, got {c.class_deadline_bands_s!r}")
+        if len(c.class_weights) != 3 or min(float(w) for w in c.class_weights) <= 0:
+            raise ValueError(f"class_weights must be 3 positive values, got {c.class_weights!r}")
+    if c.ood_scenario is not None:
+        if c.ood_scenario not in OOD_SCENARIOS:
+            raise ValueError(f"ood_scenario must be None or one of {OOD_SCENARIOS}, got {c.ood_scenario!r}")
+        if not c.priority_classes:
+            raise ValueError("ood_scenario requires priority_classes (env-v3.3)")
     if c.bandwidth_sharing not in BANDWIDTH_SHARING:
         raise ValueError(f"bandwidth_sharing must be one of {BANDWIDTH_SHARING}, got {c.bandwidth_sharing!r}")
 
@@ -126,6 +154,6 @@ def load_config(path: str | Path = "configs/lin2025.yaml", **overrides) -> LinCo
     raw.update(overrides)
     for key, val in list(raw.items()):
         if isinstance(val, list):
-            raw[key] = tuple(val)
+            raw[key] = _as_tuple(val)
     cfg = LinConfig(**raw)
     return replace(cfg)
