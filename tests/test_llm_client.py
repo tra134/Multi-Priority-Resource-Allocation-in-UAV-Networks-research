@@ -106,3 +106,14 @@ def test_load_env_file_does_not_leak(tmp_path):
     assert env["LLM_MODEL"] == "m-1" and env["LLM_API_KEY"] == KEY
     c = OpenAICompatClient.from_env(p, cache_dir=tmp_path / "c", transport=Transport())
     assert KEY not in repr(c)
+
+
+def test_http_status_is_logged(tmp_path):
+    class HTTPError(OSError):
+        def __init__(self):
+            super().__init__("429 Too Many Requests")
+            self.response = type("R", (), {"status_code": 429})()
+
+    c = client(tmp_path, Transport(exc=HTTPError()))
+    assert c.complete("p") == ("", pytest.approx(0.6))
+    assert c.log[-1]["error"] == "HTTPError" and c.log[-1]["http_status"] == 429

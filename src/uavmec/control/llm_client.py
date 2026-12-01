@@ -97,7 +97,9 @@ class OpenAICompatClient:
         except (OSError, ValueError, KeyError, IndexError, TypeError, RuntimeError) as e:  # failed decision -> rule
             # requests' errors are OSError subclasses; malformed responses raise KeyError/IndexError/TypeError
             lat = self.clock() - t0
-            self.log.append({"cached": False, "error": type(e).__name__, "latency_s": lat, "key": key})
+            status = getattr(getattr(e, "response", None), "status_code", None)  # e.g. 429 (P-043)
+            self.log.append({"cached": False, "error": type(e).__name__, "http_status": status, "latency_s": lat,
+                             "key": key})
             return "", lat
         rec = {"text": text, "latency_s": lat, "served_model": resp.get("model"),
                "prompt_tokens": usage.get("prompt_tokens"), "completion_tokens": usage.get("completion_tokens"),
