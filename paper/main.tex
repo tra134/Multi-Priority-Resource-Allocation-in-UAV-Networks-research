@@ -1,0 +1,184 @@
+% C3 paper draft (direction (c), plan Section 2b). Every number is a macro from generated/numbers.tex or a row of
+% generated/tab_*.tex, produced by scripts/make_paper_numbers.py from the frozen artifacts (tag c2-frozen).
+% Do not type result numbers by hand (CLAUDE.md Rule 4). Draft status: v0, 2026-12-01.
+\documentclass[journal]{IEEEtran}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{cite}
+\usepackage{url}
+\input{generated/numbers.tex}
+\newtheorem{proposition}{Proposition}
+\newcommand{\todo}[1]{\textbf{[TODO: #1]}}
+\makeatletter\newcommand{\tabrows}[1]{\@@input #1 }\makeatother % expandable \input for table bodies
+
+\begin{document}
+
+\title{Is There Room for Learning? A Reproduction and Upper-Bound Audit of Multi-Agent DRL for UAV-Assisted Mobile Edge Computing}
+\author{\todo{authors and affiliations}}
+\maketitle
+
+\begin{abstract}
+Deep reinforcement learning (DRL) is routinely reported to outperform simple baselines in UAV-assisted mobile edge computing (MEC), yet such claims are rarely checked against what the environment allows. We re-implement from the paper text the multi-UAV NOMA MEC system of Lin \emph{et al.}~\cite{lin2025} and audit it with exact upper bounds. Non-learning parts reproduce (local computing \numReproLocal{} vs.\ \numLinLocal{} reported), but the environment as described is saturated: a one-line heuristic reaches \numVtwoNearestSR{} success, above the best learned result reported in the paper (\numLinPosMaddpg{}). We then add resource scarcity (a UAV CPU budget and a per-cycle sensor energy budget) and derive two mixed-integer upper bounds, UB-0 per slot and UB-H per cycle, with validity proofs. Across three regimes and $N\in\{8,16,24,32\}$ sensors, informed heuristics stay within \numNsweepBOptMax{}~percentage points (pp) of the bound unless energy couples the slots; only the energy-coupled regime leaves room (\numNsweepCOptMin--\numNsweepCOptMax{}~pp), and that room comes from energy allocation, not from interference the bound ignores. Standard MADDPG and MAPPO do not use it: \numCtwoMaddpgVthree{} and \numCtwoMappoVthree{} success against \numCtwoDecVthree{} for a two-parameter decentralised pacing rule. We propose a pre-training calibration gate---measure the bound--heuristic gap on calibration seeds before training---and release the pre-registered protocol and code.
+\end{abstract}
+
+\begin{IEEEkeywords}
+UAV, mobile edge computing, NOMA, multi-agent reinforcement learning, reproducibility, upper bound, benchmark.
+\end{IEEEkeywords}
+
+\section{Introduction}
+\IEEEPARstart{M}{ulti-agent} DRL has become a default tool for joint offloading and radio resource allocation in UAV-assisted MEC. Papers typically compare a learned policy with local computing or random allocation and report large gains. Two questions are usually left open: (i) how far the reported numbers are from what the environment allows at all, and (ii) whether a simple heuristic that sees the same information would do as well. Without a bound and a strong heuristic, a gain over a weak baseline says little about learning~\cite{henderson2018}.
+
+We study these questions on a recent, representative system: the multi-UAV MEC emergency-communication model of Lin \emph{et al.}~\cite{lin2025} (two UAVs, NOMA uplink with successive interference cancellation (SIC), MADDPG with partial or full offloading). No code is available, so we re-implement the model from the text, write every unstated value down as an explicit assumption, calibrate unstated values only with a non-learning baseline against targets fixed before the run, and pre-register every test before running it.
+
+\textbf{Contributions.}
+\begin{enumerate}
+\item A documented reproduction of~\cite{lin2025} showing that its non-learning numbers reproduce while its learned numbers are not reachable, because the environment as described is saturated: simple heuristics exceed the paper's best learned result (Section~\ref{sec:repro}).
+\item Two exact upper bounds for UAV-MEC with shared UAV computation (UB-0, per slot) and per-cycle energy budgets (UB-H), obtained as small mixed-integer linear programs (MILPs) over valid relaxations, with proofs (Section~\ref{sec:bounds}).
+\item Evidence over three scarcity regimes and four network sizes that informed heuristics are within a few percentage points of the bound unless energy couples the slots, separated into an optimisation gap and an information gap (Section~\ref{sec:audit}).
+\item Compact MADDPG/MAPPO experiments showing that, where the bound does leave room, standard learners do not use it, and a pre-training calibration gate that would have flagged both situations before any GPU time was spent (Sections~\ref{sec:drl}, \ref{sec:gate}).
+\end{enumerate}
+
+\section{Related Work}
+\todo{Related-work section is limited to the references currently in the active list (reference.md); UAV-MEC DRL surveys and benchmark-critique papers must be located, read and added to reference.md before they are cited.}
+Lin \emph{et al.}~\cite{lin2025} train sensor agents with MADDPG~\cite{lowe2017} (discrete heads via Gumbel-Softmax~\cite{jang2017}) and compare with MAPPO~\cite{yu2022} and local computing. Their parameters come in part from~\cite{nguyen2023,lu2023}, and the UAV energy model from~\cite{diao2021}. Henderson \emph{et al.}~\cite{henderson2018} showed that DRL results depend strongly on seeds, baselines and reporting; our protocol (pre-registration, separate calibration/validation/test seeds, paired confidence intervals) follows that line. The bounds rely on the classical result that earliest-deadline-first (EDF) order is optimal for meeting deadlines on one machine with common release times~\cite{jackson1955}; MILPs are solved with HiGHS~\cite{huangfu2018} through SciPy~\cite{virtanen2020}.
+
+\section{System Model and Reproduction}\label{sec:repro}
+\subsection{Model of~\cite{lin2025}}
+$K=2$ hovering UAVs serve $N=8$ ground sensors on $M=4$ subcarriers of 250~MHz each. Time is slotted ($\xi=1$~s); a cycle (episode) has $T=10$ slots. In each slot every sensor has one task of $C_n\in[0.1,1.5]$~Mbit with deadline $D_n\sim\mathcal U(1,50)$~ms. A sensor computes locally ($T^l_n = C_n c/F_n$) or offloads to one (UAV, subcarrier) pair with power $p_n\le p_{\max}=1$~W and a bandwidth fraction; co-channel users are decoded by SIC in decreasing received power. An offloaded task succeeds if its rate is at least $R_0=10$~Mbit/s, it is decoded, and $T^0_n=C_n/R_n\le D_n$; UAV computation is negligible in~\cite{lin2025}. Each sensor agent receives $+3$ for a success and $-1$ otherwise.
+
+\subsection{Re-implementation protocol}
+Every value the paper does not state is an assumption with an identifier, a reason and, where possible, a pre-registered test; two values (cycles per bit $c$ and the energy coefficient $\kappa$) were calibrated using the local-computing baseline only, against the paper's local-computing latency and energy, before any learning run. Seeds are split into calibration (1000--1099), validation (2000--2999) and test (5000--5999) sets; test seeds are used once per experiment. \todo{assumption table in the appendix, generated from docs/lin2025\_spec.md Section 6.}
+
+\subsection{Reproduction results}
+Table~\ref{tab:repro} compares our trained methods (5 training seeds, 20\,000 episodes, test seeds) with~\cite{lin2025}. Local computing matches (\numReproLocal{} vs.\ \numLinLocal{}, mean latency \numReproLocalLat~ms). Every learned method saturates near 0.99, far above the reported 0.35--0.86, and the pre-registered reproduction gate (ranking, SIC benefit, trend with $N$, level of POS\_MADDPG\_NOMA within 10~pp) fails on all four items.
+
+\begin{table}[t]
+\centering
+\caption{Reproduction at $N=8$ (test seeds; ours: mean over 5 training seeds).}\label{tab:repro}
+\begin{tabular}{lcc}
+\toprule
+Method & Success (ours) & Success \cite{lin2025} \\
+\midrule
+\tabrows{generated/tab_repro.tex}
+\bottomrule
+\end{tabular}
+\end{table}
+
+The trained policies offload almost everything at near-full power, and a non-learning heuristic that does exactly that is as good. A Table-4-consistent link budget (an extra 7~dB loss, consistent with the paper's example slot for 5--8.75~dB) lowers it only slightly: ``offload to the nearest UAV at full power'' reaches \numVtwoNearestSR{} and ``local if feasible, else nearest UAV'' \numVtwoGreedySR{}, both above the paper's best learned result (\numLinPosMaddpg{}); the full-power heuristic also spends less energy (\numVtwoNearestEnergy~mW per slot). A further audit (bandwidth readings, sharing rules, power control under SIC) found no configuration consistent with the paper's example slot in which non-learning policies show the paper's load or SIC behaviour. \todo{short summary table of audit tests T-6..T-15 (F-13, F-14).}
+
+\section{Scarcity Regimes and Upper Bounds}\label{sec:bounds}
+\subsection{Two extensions}
+\emph{CPU scarcity (env-v3.1).} An offloaded task must also be processed on its UAV, $p_n=C_n c/f_c$, one CPU per UAV served non-preemptively in EDF order among arrived tasks, with tasks that can no longer meet their deadline dropped. The CPU rate $f_c$ is the only load knob, set so that the policy-independent demand ratio $\rho=\mathbb E[\sum_n \mathbf 1[T^l_n>D_n] cC_n/D_n]/(Kf_c)$ takes pre-registered values.
+
+\emph{Energy coupling (env-v3.2e).} Each sensor gets a per-cycle energy budget $E_{\text{budget}}=\eta E_{\text{ref}}$, where $E_{\text{ref}}$ is the energy of computing all tasks of a cycle locally; Lin's battery update and energy conditions are kept, so energy spent in one slot is missing later in the cycle. The observation of every method includes the remaining energy and the remaining fraction of the cycle.
+
+\subsection{Bounds}
+\begin{proposition}[UB-0]
+For one slot, let $l_n=\mathbf 1[T^l_n\le D_n]$, $R^{\max}_{nk}$ the interference-free full-power full-carrier rate, and $x_{nk}\in\{0,1\}$ with $x_{nk}=0$ unless $R^{\max}_{nk}\ge R_0$ and $C_n/R^{\max}_{nk}+p_n\le D_n$, $\sum_k x_{nk}\le 1$, and for every UAV $k$ and task $j$
+\[ \textstyle\sum_{i:(D_i,i)\le(D_j,j)} p_i x_{ik} \le D_j + M(1-x_{jk}). \]
+The optimum of $\max\sum_n [l_n(1-\sum_k x_{nk})+\sum_k x_{nk}]$ bounds the number of successes of any policy in that slot.
+\end{proposition}
+\begin{proof}[Proof sketch]
+A successful offload needs $R_0\le R_n\le R^{\max}_{nk}$ and completes no earlier than $T^0_n+p_n\ge C_n/R^{\max}_{nk}+p_n$. The tasks completed on time on one CPU with release times $\ge 0$ remain feasible with all release times set to 0, and for a common release time EDF order is optimal~\cite{jackson1955}, which is the cumulative constraint; this holds for any CPU-sharing rule. Energy never binds in this regime and is ignored.
+\end{proof}
+\begin{proposition}[UB-H]
+Over a cycle, add binaries $y_{tn}\le l_{tn}$ for local success and, per sensor, $\sum_t [y_{tn}e^L_{tn}+\sum_k x_{tnk} e^O_{tnk}]\le E_{\text{budget}}$, where $e^L$ is the local energy and $e^O_{tnk}=p^{\min}C/R^{\text{req}}$ with $R^{\text{req}}=\max(R_0, C/(D-p))$ and $p^{\min}$ the smallest power reaching $R^{\text{req}}$ alone. The optimum bounds the successes of any policy in that cycle.
+\end{proposition}
+\begin{proof}[Proof sketch]
+A successful offload needs $R\ge R^{\text{req}}$ and $R\le B\log_2(1+gp/\sigma^2)$, hence $p\ge p^{\min}$; since $p/\log_2(1+ap)$ increases in $p$, its energy $pC/R$ is at least $e^O$. Failed or skipped tasks are charged 0 and the per-slot constraints are those of UB-0. The bound is per cycle, not per slot, because energy moves across slots.
+\end{proof}
+Both MILPs have $N(K+1)$ binaries per slot (240 per cycle at $N=8$) and solve in milliseconds; they were checked against brute-force enumeration on small instances.
+
+\subsection{Heuristics}
+\emph{Centralised} (informed) heuristics read every task and channel of the slot: EDF-greedy assignment with simulated UAV queues, myopic greedy, and budget pacing (offload at a margin $m$ above minimum power, local computing only within an allowance $k E_n/(H-t)$; the opportunistic variant also skips expensive transmissions). \emph{Decentralised} heuristics use only a sensor's own observation (own task, position, energy and time-to-go, UAV positions, previous-slot UAV load), the same information a decentralised actor receives.
+
+\section{Calibration Gates}\label{sec:gate}
+Before any learning run in a new regime we required, on calibration and validation seeds and with rules written beforehand, that the bound exceed the best heuristic by at least 5~pp (paired 95\% CI above 0). Table~\ref{tab:v31} shows the CPU regime: the gap stays at \numVthreeoneGapMin--\numVthreeoneGapMax~pp at every load level, although the naive full-offload heuristic falls far below; the gate failed and no learner was trained there. In the energy regime the first exploration found room only at the smallest budget ($\eta=0.05$: \numExploreGapEtaFive~pp; \numExploreGapRestMin--\numExploreGapRestMax~pp for $\eta\ge 0.1$). A pre-registered robustness check over 24 pacing variants closed most of it (Table~\ref{tab:robust}), so no gate was registered; we keep $\eta=0.05$ as the regime where the bound leaves the most room and examine it below.
+
+\begin{table}[t]
+\centering
+\caption{CPU regime (env-v3.1, $N=8$, validation seeds).}\label{tab:v31}
+\begin{tabular}{ccccc}
+\toprule
+$\rho$ & UB-0 & best heuristic & naive & gap, pp [95\% CI] \\
+\midrule
+\tabrows{generated/tab_vthreeone.tex}
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{Energy regime robustness (env-v3.2e, $\rho=1.6$, calibration seeds).}\label{tab:robust}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{cccccc}
+\toprule
+$\eta$ & UB-H & best variant & success & BP(2,2) & gap, pp \\
+\midrule
+\tabrows{generated/tab_robust.tex}
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\section{Audit Across Regimes and Network Sizes}\label{sec:audit}
+Table~\ref{tab:nsweep} and Fig.~\ref{fig:nsweep} report, on validation seeds, the optimisation gap (bound minus best centralised heuristic) and the information gap (best centralised minus best decentralised heuristic) for $N\in\{8,16,24,32\}$ with $K=2$, $M=4$, scaling the UAV CPU with $N$ to keep $\rho=1.6$. Without energy coupling the optimisation gap is \numNsweepAOptMin--\numNsweepAOptMax~pp (Lin's regime) and \numNsweepBOptMin--\numNsweepBOptMax~pp (CPU regime), even at $N=32$ where four sensors share each carrier. With the energy budget it grows with $N$ from \numNsweepCOptMin{} to \numNsweepCOptMax~pp. Because UB-H ignores interference, we classified every failure of the best heuristic: none of them is an interference failure (at most \numSplitInterfMax{} per episode); they are deliberate skips that save energy (\numSplitSkipEight{} per episode at $N=8$, \numSplitSkipThirtytwo{} at $N=32$). The room is therefore in how the scarce energy is allocated. The information gap is \numNsweepBInfoMin--\numNsweepBInfoMax~pp (CPU) and \numNsweepCInfoMin--\numNsweepCInfoMax~pp (energy): local information costs more than the remaining optimisation slack.
+
+\begin{table*}[t]
+\centering
+\caption{Bound, heuristics and gaps by regime and $N$ (validation seeds, 100 episodes each).}\label{tab:nsweep}
+\begin{tabular}{lccccccc}
+\toprule
+Regime & $N$ & bound & best centralised & best decentralised & opt.\ gap (pp) & info.\ gap (pp) & room flag \\
+\midrule
+\tabrows{generated/tab_nsweep.tex}
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/nsweep.pdf}
+\caption{Optimisation and information gaps with 95\% CIs; dotted line: the 5~pp gate.}\label{fig:nsweep}
+\end{figure}
+
+\section{Do Standard Learners Use the Room?}\label{sec:drl}
+We trained POS\_MADDPG\_NOMA and POS\_MAPPO\_NOMA with the settings used for the reproduction (20\,000 episodes, 3 training seeds) in Lin's regime and in the energy regime ($\eta=0.05$, $\rho=1.6$, $N=8$), and evaluated them once on test seeds together with the bound and the heuristics (Table~\ref{tab:c2}, Fig.~\ref{fig:curves}). In Lin's regime both learners land at the heuristics (MADDPG \numCtwoMaddpgVtwo, MAPPO \numCtwoMappoVtwo; best decentralised heuristic \numCtwoDecVtwo, bound \numCtwoBoundVtwo). In the energy regime, where the bound leaves room, they reach only \numCtwoMaddpgVthree{} and \numCtwoMappoVthree{}, a paired difference of \numCtwoDiffDecMaddpgVthree{} and \numCtwoDiffDecMappoVthree~pp with respect to the two-parameter decentralised pacing rule (\numCtwoDecVthree) and far below the informed heuristic (\numCtwoCenVthree) and the bound (\numCtwoBoundVthree). They learn something (local computing alone scores almost zero) but not the pacing behaviour. MAPPO levels off; MADDPG was still improving slowly at 20\,000 episodes.
+
+\begin{table}[t]
+\centering
+\caption{Test-seed success of the learners (mean $\pm$ std over 3 training seeds) and references.}\label{tab:c2}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lccccc}
+\toprule
+Regime & bound & centr. & decentr. & MADDPG & MAPPO \\
+\midrule
+\tabrows{generated/tab_ctwo.tex}
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/learning_curves.png}
+\caption{Validation success during training with the bound and the best heuristics (20 validation seeds).}\label{fig:curves}
+\end{figure}
+
+\section{Threats to Validity and Limitations}
+\begin{itemize}
+\item \emph{Reproduction from text.} The model of~\cite{lin2025} is re-implemented without code; every unstated reading is an explicit assumption. The adopted link-budget assumption fails one of our own necessary consistency checks by a small margin, and the paper's deadline law cannot match both of its local-computing numbers.
+\item \emph{Bounds are relaxations.} UB-0/UB-H drop interference, release times and the energy above the minimum; the true optimum lies between the best heuristic and the bound. Small gaps are therefore conclusive; large gaps are only a necessary condition for learning to help.
+\item \emph{Heuristics are informed.} Centralised heuristics see more than decentralised actors; we report decentralised heuristics separately for a fair comparison.
+\item \emph{Learner settings.} Learners use the hyperparameters of the reproduction and 20\,000 episodes, with no tuning for the energy regime and 3 training seeds; MADDPG had not converged. Our results do not show that no learning method can use the room.
+\item \emph{Scope.} One energy level ($\eta=0.05$), $\rho=1.6$, $K=2$, $M=4$; learners only at $N=8$. Four of the twelve learner runs were trained partly on another machine with identical code; every segment's code version is recorded.
+\end{itemize}
+
+\section{Conclusion}
+A reproduction of a representative UAV-MEC DRL paper found a saturated environment in which simple heuristics beat the reported learned results. Exact MILP upper bounds showed that adding CPU scarcity does not create room for learning, while energy coupling across slots does, and that standard MADDPG/MAPPO do not use it. We recommend measuring the bound--heuristic gap on calibration seeds before training, reporting decentralised heuristics next to learned policies, and stating which part of a reported gain is within reach of a heuristic.
+
+\section*{Data and Code Availability}
+\todo{repository URL, tag c2-frozen; artifacts with sha256 are listed in docs/findings.md (F-2 to F-21).}
+
+\bibliographystyle{IEEEtran}
+\bibliography{refs}
+\end{document}
