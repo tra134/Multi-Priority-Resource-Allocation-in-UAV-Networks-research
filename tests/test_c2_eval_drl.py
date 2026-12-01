@@ -243,3 +243,14 @@ def test_e2e_curves(tmp_path):
     assert (out / "manifest.json").exists()
     r2 = sh("--curves", "--out", str(out))
     assert r2.returncode == 2
+
+
+def test_extra_decentralised_heuristic_spec():
+    """Spec 17.6 (d): the tuned DecOpportunisticPaced(m*, k*) is evaluated next to the default one."""
+    mod = load_mod()
+    specs = mod._specs("v3_2e", False, [(2.0, 2.0)])
+    assert ("decentralised", "DecOpportunisticPaced", (2.0, 2.0)) in specs
+    assert ("decentralised", "DecOpportunisticPaced", (1.5, 2.0)) in specs
+    assert mod._specs("v1_2", False, [(2.0, 2.0)]) == mod._specs("v1_2", False)
+    args = mod.build_parser().parse_args(["--runs", "x", "--out", "y", "--extra-dec", "2", "2"])
+    assert args.extra_dec == [[2.0, 2.0]]

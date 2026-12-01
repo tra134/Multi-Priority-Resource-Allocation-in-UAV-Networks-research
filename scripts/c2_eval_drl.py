@@ -325,6 +325,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--seeds-start", type=int, default=None, help="default 2000 (validation)")
     p.add_argument("--n-episodes", type=int, default=None, help="default 100 (eval) or 20 (--curves)")
     p.add_argument("--workers", type=int, default=1)
+    p.add_argument("--extra-dec", nargs=2, type=float, action="append", metavar=("M", "K"),
+                   help="also evaluate DecOpportunisticPaced(M, K) in v3_2e (tuned heuristic, spec 17.6)")
     p.add_argument("--final-test", action="store_true",
                    help="evaluate on the fresh test seeds 6000-6099 (once, after freezing; spec 17.1)")
     p.add_argument("--curves", action="store_true", help="write curve_refs.csv (validation seeds) and stop")
@@ -335,10 +337,12 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
-def _specs(regime, skip_missing):
+def _specs(regime, skip_missing, extra_dec=()):
+    """Policy specs of a regime; extra_dec adds tuned DecOpportunisticPaced(m, k) to v3_2e (spec 17.6 (d))."""
     from uavmec.baselines.policies import POLICIES
     out = []
-    for spec in SPECS[regime]:
+    extra = [("decentralised", "DecOpportunisticPaced", (float(m), float(k))) for m, k in extra_dec]
+    for spec in SPECS[regime] + (extra if regime == "v3_2e" else []):
         if spec[1] not in POLICIES:
             if skip_missing:
                 print(f"warning: {spec[1]} not in POLICIES, skipped", file=sys.stderr)
@@ -407,7 +411,7 @@ def main(argv=None) -> int:
 
     out.mkdir(parents=True)
     rows, bound_of = [], {}
-    hjobs = [(cfg_d, regime, s, _specs(regime, args.skip_missing_dec)) for regime, cfg_d in sorted(regimes.items())
+    hjobs = [(cfg_d, regime, s, _specs(regime, args.skip_missing_dec, args.extra_dec or ())) for regime, cfg_d in sorted(regimes.items())
              for s in seeds]
     for res in pmap(heuristic_job, hjobs, args.workers):
         rows += res["rows"]
