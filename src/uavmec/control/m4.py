@@ -13,8 +13,10 @@ slots; A-54 prompt gate 1800 characters; A-55 GRU critic keeps its 5 ensemble he
 from __future__ import annotations
 
 import itertools
+import json
 import math
 import re
+from pathlib import Path
 from typing import NamedTuple
 
 import numpy as np
@@ -138,10 +140,8 @@ def fire_rates(u, v, k, full, tau: dict, inert=()) -> dict:
     `inert`: names of components ignored by the rule (19.6b (d)); the per-component rates are not affected. Report
     flow: fire_rates -> classify_components -> fire_rates(..., inert=those flagged) -> trigger_degenerate(union)."""
     u, v, k, full = np.asarray(u, float), np.asarray(v, float), np.asarray(k, float), np.asarray(full, bool)
-    with np.errstate(invalid="ignore"):
-        cu = u > tau["tau_u"]
-        cv = full & (v > tau["tau_v"])
-        ck = full & (k >= k_threshold_int(tau["tau_k"]))
+    m = fire_masks(u, v, k, full, tau)  # single source of the component conditions
+    cu, cv, ck = m["u"], m["v"], m["k"]
     nf = max(int(full.sum()), 1)
     off = set(inert)
     un = np.zeros(len(cu), bool)
@@ -209,6 +209,157 @@ def collect_validation_series(env, learner, seeds, W: int = W_DEFAULT) -> dict:
             win.push(info["outcomes"])
             rec["no_emergency"].append(not any(o.task_class == 0 for o in info["outcomes"]))
     return {n: np.asarray(x) for n, x in rec.items()}
+
+
+# ------------------------------------------------------------------------------------------------ (j) report, file
+THRESHOLDS_SCHEMA = "m4_thresholds_v1"
+TTL_REPORT = 2  # 19.6b (j): ttl of the frozen P3 hint, for the cool-down simulation of the report only
+
+
+def validation_seeds(start: int = VAL_SEEDS[0], n: int = 100) -> list[int]:
+    """Seed list of the threshold script: refuses anything outside nominal validation 2000-2099 (19.6b (c))."""
+    start, n = int(start), int(n)
+    if n < 1 or start < VAL_SEEDS[0] or start + n - 1 > VAL_SEEDS[1]:
+        raise ValueError(f"thresholds use validation seeds {VAL_SEEDS[0]}-{VAL_SEEDS[1]} only, got start={start} n={n}")
+    return list(range(start, start + n))
+
+
+def fire_masks(u, v, k, full, tau: dict) -> dict:
+    """Per-slot boolean condition of each component (no inert filter, no cool-down); v, k need a full window."""
+    u, v, k, full = np.asarray(u, float), np.asarray(v, float), np.asarray(k, float), np.asarray(full, bool)
+    with np.errstate(invalid="ignore"):
+        return {"u": u > tau["tau_u"], "v": full & (v > tau["tau_v"]),
+                "k": full & (k >= k_threshold_int(tau["tau_k"]))}
+
+
+def simulate_cooldown(mask, ttl: int = TTL_REPORT) -> int:
+    """Number of calls when each fire blocks the next `ttl` slots (19.6b (j) (2), report only)."""
+    n, blocked_until = 0, -1
+    for i, f in enumerate(np.asarray(mask, bool)):
+        if f and i > blocked_until:
+            n += 1
+            blocked_until = i + int(ttl)
+    return n
+
+
+def k_distribution(k, full, W: int = W_DEFAULT) -> dict:
+    """Fraction of full-window slots for each k value 0..W (keys are the integers as strings)."""
+    kf = np.asarray(k, float)[np.asarray(full, bool)]
+    return {str(j): float((kf == j).sum() / max(len(kf), 1)) for j in range(int(W) + 1)}
+
+
+def threshold_report(ser: dict, n_cycles: int, W: int = W_DEFAULT, ttl: int = TTL_REPORT, has_u: bool = True):
+    """(entry, report) of ONE checkpoint from its validation series (19.6b (c), (d), (j)). `entry` is what
+    thresholds.json stores; `report` is the full descriptive record. Nothing here is tuned."""
+    u, v, k, full = (np.asarray(ser[x]) for x in ("u", "v", "k", "full"))
+    tau = compute_thresholds(u, v, k, full)
+    rates = fire_rates(u, v, k, full, tau)
+    cls = classify_components(rates, has_u=has_u)
+    inert = [n for n in COMPONENTS if cls[n]["inert"]]
+    union_rate = fire_rates(u, v, k, full, tau, inert=inert)["union"]
+    masks = fire_masks(u, v, k, full, tau)
+    union = np.zeros(len(u), bool)
+    for n in COMPONENTS:
+        if n not in inert:
+            union |= masks[n]
+    fin = lambda x: float(x) if math.isfinite(float(x)) else None
+    entry = {"q": tau["q"], "W": int(W), "tau_u": fin(tau["tau_u"]), "tau_v": float(tau["tau_v"]),
+             "tau_k": float(tau["tau_k"]), "tau_k_int": int(tau["tau_k_int"]),
+             "components": {n: dict(cls[n]) for n in COMPONENTS}, "inert": inert,
+             "union_rate_noninert": float(union_rate), "trigger_degenerate": bool(trigger_degenerate(union_rate))}
+    vf, kf = v[full], k[full]
+    nc = int(n_cycles)
+    raw, cd = int(union.sum()), simulate_cooldown(union, ttl)
+    comps = {
+        "u": {"threshold": fin(tau["tau_u"]), "n_distinct": len(np.unique(u[np.isfinite(u)]))},
+        "v": {"threshold": float(tau["tau_v"]), "n_distinct": len(np.unique(vf)),
+              "fraction_zero": float((vf == 0).mean()) if len(vf) else None},
+        "k": {"threshold": float(tau["tau_k"]), "tau_k_int": int(tau["tau_k_int"]),
+              "n_distinct": len(np.unique(kf))},
+    }
+    for n in COMPONENTS:
+        comps[n].update(fire_rate=cls[n]["fire_rate"], inert=cls[n]["inert"], reason=cls[n]["reason"])
+    report = {"components": comps, "k_distribution": k_distribution(k, full, W),
+              "v_fraction_zero": comps["v"]["fraction_zero"],
+              "frac_no_emergency": float(np.asarray(ser["no_emergency"], bool).mean()),
+              "union_fire_rate": float(union_rate), "trigger_degenerate": entry["trigger_degenerate"],
+              "inert": inert, "ttl": int(ttl), "n_cycles": nc, "n_slots": len(u), "n_full_slots": int(full.sum()),
+              "total_calls_raw": raw, "total_calls_cooldown": cd,
+              "expected_calls_per_cycle_raw": raw / nc, "expected_calls_per_cycle_cooldown": cd / nc,
+              "u_min_max": [float(np.nanmin(u)), float(np.nanmax(u))] if np.isfinite(u).any() else None}
+    return entry, report
+
+
+def make_thresholds_doc(entries: dict, manifest: dict) -> dict:
+    """The thresholds.json document: versioned schema, manifest, one entry per checkpoint (key = run path)."""
+    return {"schema": THRESHOLDS_SCHEMA, "manifest": manifest, "checkpoints": entries}
+
+
+def _num(x, what):
+    if isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(float(x)):
+        raise ValueError(f"thresholds.json: {what} must be a finite number, got {x!r}")
+    return float(x)
+
+
+def load_thresholds(path, checkpoint: str) -> dict:
+    """Read and validate the entry of `checkpoint` in a thresholds.json of schema m4_thresholds_v1: schema, required
+    keys, finite numbers, tau_k_int = ceil(tau_k), and degenerate/inert flags re-derived from the stored fire rates
+    (19.6b (d)); any inconsistency raises ValueError. Returns the entry (a plain dict)."""
+    try:
+        doc = json.loads(Path(path).read_text())
+    except (OSError, json.JSONDecodeError) as e:
+        raise ValueError(f"cannot read thresholds file {path}: {e}") from e
+    if not isinstance(doc, dict) or doc.get("schema") != THRESHOLDS_SCHEMA:
+        raise ValueError(f"thresholds file schema is not {THRESHOLDS_SCHEMA}")
+    cps = doc.get("checkpoints")
+    if not isinstance(cps, dict) or checkpoint not in cps:
+        raise ValueError(f"checkpoint {checkpoint!r} not in thresholds file")
+    e = cps[checkpoint]
+    for key in ("q", "tau_u", "tau_v", "tau_k", "tau_k_int", "components", "inert", "union_rate_noninert",
+                "trigger_degenerate"):
+        if key not in e:
+            raise ValueError(f"thresholds entry misses {key!r}")
+    comps = e["components"]
+    if not isinstance(comps, dict) or set(comps) != set(COMPONENTS) or not all(isinstance(c, dict) for c in comps.values()):
+        raise ValueError("thresholds entry components must be exactly u, v, k, each an object")
+    if _num(e["q"], "q") != QUANTILE:
+        raise ValueError(f"q must be {QUANTILE}")
+    if isinstance(e.get("W"), bool) or not isinstance(e.get("W"), int) or e["W"] < 1:
+        raise ValueError("W must be a positive integer")
+    if not isinstance(e["inert"], list) or not all(isinstance(x, str) for x in e["inert"]):
+        raise ValueError("inert must be a list of component names")
+    _num(e["tau_v"], "tau_v")
+    _num(e["tau_k"], "tau_k")
+    _num(e["union_rate_noninert"], "union_rate_noninert")
+    if int(_num(e["tau_k_int"], "tau_k_int")) != k_threshold_int(e["tau_k"]):
+        raise ValueError("tau_k_int is not ceil(tau_k)")
+    rates = {n: _num(comps[n].get("fire_rate"), f"fire_rate of {n}") for n in COMPONENTS}
+    if not all(0.0 <= r <= 1.0 for r in rates.values()) or not 0.0 <= e["union_rate_noninert"] <= 1.0:
+        raise ValueError("fire rates must lie in [0, 1]")
+    want = classify_components(rates, has_u=comps["u"].get("reason") != "no_ensemble_heads")
+    for n in COMPONENTS:
+        if bool(comps[n].get("inert")) != want[n]["inert"] or comps[n].get("reason") != want[n]["reason"]:
+            raise ValueError(f"inert flag/reason of component {n} is inconsistent with its fire rate")
+    inert = [n for n in COMPONENTS if want[n]["inert"]]
+    if sorted(e["inert"]) != sorted(inert):
+        raise ValueError("inert list is inconsistent with the component flags")
+    if e["tau_u"] is None:
+        if "u" not in inert:
+            raise ValueError("tau_u is null but component u is not inert")
+    else:
+        _num(e["tau_u"], "tau_u")
+    if bool(e["trigger_degenerate"]) != trigger_degenerate(e["union_rate_noninert"]):
+        raise ValueError("trigger_degenerate is inconsistent with union_rate_noninert")
+    return e
+
+
+def trigger_from_thresholds(path, checkpoint: str) -> HybridTrigger:
+    """HybridTrigger of `checkpoint` from a validated thresholds.json; inert components are disabled."""
+    e = load_thresholds(path, checkpoint)
+    tau_u = float("nan") if e["tau_u"] is None else float(e["tau_u"])
+    trig = HybridTrigger(tau_u, e["tau_v"], e["tau_k"], inert=e["inert"])
+    trig.trigger_degenerate = bool(e["trigger_degenerate"])  # exposed, never raised on (19.6b (d): finding says untested)
+    return trig
 
 
 # ------------------------------------------------------------------------------------------------ (e) latency, causes
