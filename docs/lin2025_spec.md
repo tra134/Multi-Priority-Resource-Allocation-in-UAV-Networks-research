@@ -728,3 +728,42 @@ Design 14.11: O-16 (weights and shares), O-17 (H-E1/H-E2 thresholds), O-18 (trai
 
 ### 18.10 E3 frozen (2026-12-01, before opening 7000-7099; TE-148)
 Selections under the 18.9 rule on nominal validation (WS_fast 0.43329, threshold 0.42329): DecOpportunisticPacedPrio(m 2, k 3, s 2) (WS 0.460, Emergency 0.475; qualified); PD eta_E 0.1, lambda_0 0 (no configuration qualified; highest WS 0.349, Emergency 0.195); rule a_I 1.5, a_N 0.25, r 0 (WS 0.425, Emergency 0.152; qualified); LLM prompt P3, ttl hint 2 (WS 0.432, Emergency 0.151; qualified; `results/e3_llm_grid_2026-12-01/`, 452 real calls, 162 fallbacks: 80 HTTP 429 after 2 retries, 15 timeouts); centralised OpportunisticPacedPrio(1.5, 2, 2, EDF). Thresholds and checkpoints as in F-25. Frozen record `results/e3_frozen_2026-12-01/frozen.json`, sha256 **3a7e3b1efd1c74008570b00f5e1640deb5fff78676016c0bb79a6570f510fef5** (it lists the sha256 of the 6 final.pt files, the env and training configs, thresholds.json, the four selection files, the two rendered prompt templates, arbiter.py, llm_client.py, two_timescale.py and e3_test.py). Commit tagged `e3-frozen`. Test run: `scripts/e3_test.py --final-test --frozen results/e3_frozen_2026-12-01/frozen.json --out results/e3_test_2026-12-01`, once.
+
+## 19. Direction (f), "Huong 1": sensitivity sweep, LLM client fix and recurrent fast loop (registered 2026-12-02, before any code or run of this direction)
+
+**Approval (HUMAN, 2026-12-02):** stages F0 (this registration; P-045 client fix with tests) and F1 (non-learning sensitivity sweep F-27 on seeds 1000-1099 and 2000-2099). Not yet approved: F2 training, any real-LLM call, opening 8000-8099, push. Paper writing (direction A) is paused by the HUMAN, not cancelled.
+
+### 19.1 Seeds
+| Use | Range |
+|---|---|
+| Calibration (smoke, descriptive) | 1000-1099 |
+| Validation (sweep, later tuning and selection) | 2000-2099 |
+| Closed permanently (never used again for tuning, selection or new claims) | 5000-5099, 6000-6099, 7000-7099 |
+| **Fresh test of this direction** | **8000-8099**: opened exactly once, after tag `f3-frozen` (all weights, constants, thresholds, prompts frozen and their sha256 recorded) |
+Scripts of this direction refuse 5000-7099 and refuse 8000-8099 unless an explicit final-test flag is given.
+
+### 19.2 F1: non-learning sensitivity sweep (finding F-27)
+- Environment: env-v3.3 (`configs/lin2025_v3_3.yaml`, unchanged) with per-cell overrides only: `n_sensors = N`, `uav_compute_hz = 3037877644.5754967 * N / 8` (A-48 at N = 8 scaled with N so that rho = 1.6 in expectation, as spec 16.1 R-B/R-C), `sensor_energy_budget_j = eta * 0.195574077146875` (E_ref of F-17, per sensor, independent of N). K = 2, M = 4, H = 10, classes, bands, shares and weights (3, 2, 1) unchanged. Nominal mode only (no OOD; OOD stays a test-only scenario).
+- Grid: N in {8, 16, 24} x eta in {0.03, 0.05, 0.07} (9 cells). The cell (N 8, eta 0.05) is env-v3.3 itself (control: its calibration numbers must equal F-24 for the policies run in both).
+- Policies, constants frozen from `e3-frozen` (no tuning in F1): UB-H-prio (bound); centralised OpportunisticPaced(1.5, 2) (WS-best of F-24) and OpportunisticPacedPrio(1.5, 2, 2, EDF) (E3 selection, 18.10); decentralised DecOpportunisticPaced(2, 2) (D2) and DecOpportunisticPacedPrio(2, 3, 2) (18.10); control LocalComputing.
+- Seeds: 1000-1099 and 2000-2099, 100 episodes per (cell, seed set), each reported separately (validation is the reference; calibration is descriptive).
+- Metrics per policy and cell: WS, per-class success, Emergency success, energy. Optimisation gap = UB-H-prio WS - best centralised WS; information gap = best centralised - best decentralised (bests by mean WS); paired percentile bootstrap 95% CI, 10 000 resamples, RNG seed 0. Room flag (descriptive, necessary condition only): optimisation gap >= 5.0 pp and CI lower bound > 0.
+- Stop rule: any policy above UB-H-prio in an episode stops the run (exit 3). MILP: time limit 120 s, floor of the dual bound if not optimal, flagged.
+- Decision: F1 does not select an operating point by itself. The (N, eta) cells for F2 are a HUMAN decision after F-27, written into this section before any F2 run.
+- Output: `results/f1_sweep_<date>/` (per_episode.csv, summary.csv, gaps.csv, solver_flags.csv, manifest.json) from a clean commit.
+
+### 19.3 F0: LLM client fix for P-045 (code change only; no real call)
+- Requests are paced by a rate limiter with a configurable `min_interval_s` between request starts; at most one request in flight (`concurrency = 1`), also across worker processes (a file lock shared by all processes of one run, which also stores the last request start).
+- HTTP 429: exponential back-off `wait_r = min(backoff_max_s, backoff_base_s * 2^r)`, r = 0, 1, ..., up to `max_retries`; then the call fails and the runtime uses the rule fallback (unchanged, E-14).
+- Log per call, in addition to the existing fields: `inference_latency_ms` (duration of the final request attempt, the model response time used by the simulated latency L) and `rate_limit_wait_ms` (pacing plus back-off waits, excluded from L, as in 18.9); the client reports the failure/fallback rate of its calls (network attempts, successes, 429 failures).
+- Limitation, stated now: P-045 was a provider quota (about one admitted request every 250 s after the first ~47). Client-side pacing can avoid 429 errors only by pacing at or below the quota, which makes a test of E3's size take days of wall-clock time; it cannot raise the quota. A real-LLM measurement still needs an endpoint whose quota fits the call budget (HUMAN decision) and its own approval.
+- Tests (written first and seen failing): pacing between request starts; exponential back-off sequence on mocked 429 responses; success after retries; failure after max_retries; the two log fields; the lock serialises two clients sharing a lock file.
+
+### 19.4 F2: recurrent fast loop (registered now; training NOT approved yet)
+- Actor and critic of the fast loop get a GRU layer; the per-slot input stays exactly obs_i (23 features, observation parity); the hidden state is reset at each episode start and carries over the H = 10 slots; the centralised critic input stays the state s_t.
+- Training reward: unchanged class-weighted Eq. 15 with w = (3, 2, 1) (E-7 is already the env-v3.3 reward; no new weighting).
+- Budget: 50 000 episodes x 3 training seeds per trained variant.
+- Open before F2 (O-20..O-23, answered and written here before any F2 run): O-20 GRU hidden size and position (before or after the MLP trunk); O-21 PPO with sequences (whole-episode chunks of H = 10 vs truncated BPTT) and the other A-23 values; O-22 which variants are trained (fast loop only, or MAPPO + fast loop), the env cell(s) from F-27, and whether the ensemble heads become recurrent; O-23 where training runs (laptop or Colab) and the selection rule on validation.
+
+### 19.5 F3: freeze and fresh test
+Tag `f3-frozen` with frozen.json (sha256 of weights, configs, thresholds, prompts, scripts), then one run on 8000-8099. Hypotheses and the test protocol are registered in 19.6 before the tag (not written yet).
