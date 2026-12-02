@@ -50,12 +50,20 @@ def _requests_transport(url, headers, payload, timeout):
     return r.json()
 
 
+class BudgetRefusal(tuple):
+    """Result of a call refused by the call cap (spec 19.6b (0)): equal to ("", 0.0) so that tuple
+    unpacking and the runtime still work (empty text -> rule fallback), but distinguishable by isinstance."""
+
+    def __new__(cls):
+        return super().__new__(cls, ("", 0.0))
+
+
 class OpenAICompatClient:
     def __init__(self, base_url: str, api_key: str, model: str, *, timeout_s: float = 2.5, max_tokens: int = 200,
                  temperature: float = 0.0, cache_dir=None, transport=None, clock=time.perf_counter,
                  system: str = SYSTEM, sleep=time.sleep, min_interval_s: float = 0.0, retry_429_s=(),
                  backoff_base_s: float | None = None, backoff_max_s: float = 60.0, max_retries: int = 5,
-                 lock_path=None):
+                 lock_path=None, call_cap: int | None = None, counter_path=None):
         """min_interval_s: wall-clock pacing between request starts; retry_429_s: fixed back-off waits before each
         retry after HTTP 429 (spec 18.9: 0.5 s and (1.0, 2.0)). Waits are not part of the returned latency.
 
@@ -65,7 +73,13 @@ class OpenAICompatClient:
         made. Otherwise there is no retry. lock_path: lock file shared by all clients of one run (any process); a
         request (pacing wait + attempt) holds an flock on it and its start time is kept in it. Across processes the
         stored time is only comparable if `clock` is system-wide: the default time.perf_counter is CLOCK_MONOTONIC
-        on Linux (this machine); pass clock=time.monotonic elsewhere."""
+        on Linux (this machine); pass clock=time.monotonic elsewhere.
+
+        call_cap (spec 19.6b (0)): hard cap on HTTP requests actually sent (retries after 429 included; cached replays
+        excluded). The count lives in `counter_path` (default: next to lock_path, "<lock name>.count"; with neither,
+        in memory), is read and incremented under the same flock as the pacer, and is shared by all processes. A
+        request beyond the cap is never sent: complete() returns a BudgetRefusal and logs error "budget_cap". A corrupt
+        counter file raises (ValueError): stop rather than overspend the cap."""
         self.url = base_url.rstrip("/") + "/chat/completions"
         self._key = api_key
         self.model, self.timeout, self.max_tokens, self.temperature = model, float(timeout_s), int(max_tokens), \
@@ -86,9 +100,16 @@ class OpenAICompatClient:
         self.lock_path = None if lock_path is None else Path(lock_path)
         if self.lock_path is not None:
             self.lock_path.parent.mkdir(parents=True, exist_ok=True)
+        self.call_cap = None if call_cap is None else int(call_cap)
+        if counter_path is None and self.lock_path is not None and self.call_cap is not None:
+            counter_path = self.lock_path.with_name(self.lock_path.name + ".count")  # next to the lock (19.6b (0))
+        self.counter_path = None if counter_path is None else Path(counter_path)
+        if self.counter_path is not None:
+            self.counter_path.parent.mkdir(parents=True, exist_ok=True)
+        self._mem_count = 0
         self._last_start: float | None = None
         self._n = {"calls": 0, "cached": 0, "network_attempts": 0, "successes": 0, "failures": 0,
-                   "http_429_failures": 0}
+                   "http_429_failures": 0, "budget_refused": 0}
         self.log: list[dict] = []
 
     @classmethod
@@ -112,7 +133,24 @@ class OpenAICompatClient:
         n = dict(self._n)
         done = n["successes"] + n["failures"]
         n["failure_rate"] = n["failures"] / done if done else 0.0
+        n["budget_count"] = self._read_count()
+        n["call_cap"] = self.call_cap
         return n
+
+    def _read_count(self) -> int:
+        if self.counter_path is None:
+            return self._mem_count
+        try:
+            txt = self.counter_path.read_text().strip()
+        except FileNotFoundError:
+            return 0
+        return int(txt) if txt else 0
+
+    def _write_count(self, n: int) -> None:
+        if self.counter_path is None:
+            self._mem_count = int(n)
+        else:
+            self.counter_path.write_text(str(int(n)))
 
     @contextmanager
     def _slot(self):
@@ -159,9 +197,16 @@ class OpenAICompatClient:
             self._n["cached"] += 1
             return rec["text"], float(rec["latency_s"])
         headers = {"Authorization": f"Bearer {self._key}", "Content-Type": "application/json"}
-        waited, retries = 0.0, 0
+        waited, retries, sent, refused = 0.0, 0, 0, False
         while True:
             with self._slot() as (get_last, set_last):
+                if self.call_cap is not None:  # checked under the flock before every HTTP attempt (retries too)
+                    used = self._read_count()
+                    if used >= self.call_cap:
+                        refused = True
+                        break
+                    self._write_count(used + 1)
+                sent += 1
                 last = get_last()
                 now = self.clock()
                 if last is not None and last > now:
@@ -199,6 +244,12 @@ class OpenAICompatClient:
                              "wait_s": waited, "retries": retries, "key": key,
                              "inference_latency_ms": 1000.0 * lat, "rate_limit_wait_ms": 1000.0 * waited})
             return "", lat
+        if refused:  # the cap is reached: no request was sent; not a failure (spec 19.6b (0), tests (8), (10), (11))
+            self._n["budget_refused"] += 1
+            self.log.append({"cached": False, "error": "budget_cap", "http_status": None, "latency_s": 0.0,
+                             "wait_s": waited, "retries": max(0, sent - 1), "key": key,
+                             "inference_latency_ms": 0.0, "rate_limit_wait_ms": 1000.0 * waited})
+            return BudgetRefusal()
         rec = {"text": text, "latency_s": lat, "served_model": resp.get("model"),
                "prompt_tokens": usage.get("prompt_tokens"), "completion_tokens": usage.get("completion_tokens"),
                "total_tokens": usage.get("total_tokens")}
