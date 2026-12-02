@@ -466,3 +466,90 @@ Sources: `results/e3_test_2026-12-01_run2/` (`scripts/e3_test.py --final-test`, 
 8. **Real LLM:** 1 524 logged calls (v4 1 200, v6 324), of which 165 were answered from the disk cache (identical t = 0 summaries across the 3 checkpoints). Of 1 359 network attempts **68 succeeded and 1 291 failed with HTTP 429 after both retries** (after about 47 initial successes, one request was admitted about every 250 s). Fallback rate: v4 81% (972/1 200), v6 98.5% (319/324). Latency of answered calls: median 0.50 s, p90 0.70 s (summary.csv latency columns include the failed calls). Tokens of answered calls: v4 132 503 (about 580 per call), v6 2 984.
 
 Reading (plain). The registered hypotheses fail for a structural reason, not a statistical one: the slow-loop levers (caps on Important/Normal offloading, subcarrier reservation; r = 0 was selected) leave the Emergency outcomes inside OOD windows exactly unchanged, so no arbiter (rule or LLM) can raise them, and every directive slightly lowers WS. The LLM arm is in addition not a test of the LLM's judgement: about 98% of variant-6 decisions were the rule fallback because the endpoint rate-limited the requests (P-045). The informed priority heuristics protect Emergency tasks far better (window E 0.36-0.42 centralised, 0.23-0.32 decentralised) than any learned variant (<= 0.15), and the WS-optimised centralised heuristic remains far above every learned method. The learned fast loop beats plain MAPPO on WS (+4.7 pp) but serves fewer Emergency tasks.
+
+## F-27 | 2026-12-02 | F1 sensitivity sweep on env-v3.3, N x eta (non-learning): optimisation gap 8.3-19.5 pp in all 18 (cell, seed set) rows; information gap 1.8-16.1 pp; stop rule not triggered; control cell equals F-24
+
+Source: `results/f1_sweep_2026-12-02_val/` (validation seeds 2000-2099) and `results/f1_sweep_2026-12-02_cal/` (calibration seeds 1000-1099), both from `scripts/f1_sweep.py` (script sha256 ca9c47c4e44f90a8...), commit 63c476c (git_dirty_tracked false in both manifests), config `configs/lin2025_v3_3.yaml` (sha256 5c0b4da3e52939d4...), 2 workers, nominal mode only, llm_client none, bootstrap 10 000 resamples with RNG seed 0, MILP time limit 120 s. Wall time: val 301 s (manifest runtime 299.7 s), cal 285 s; both exit code 0. sha256 (16 hex): val gaps.csv df995841d974961e, manifest.json 3e9474093cca8d0e, per_episode.csv 374db7f64e21b852, solver_flags.csv 8d7a3771524ce1f3, summary.csv 7a24d8c46d4ca994; cal gaps.csv 324a8e32db4d5bfc, manifest.json 34de98409a5d1ad0, per_episode.csv 8d98cd12655e4507, solver_flags.csv 8d7a3771524ce1f3, summary.csv 867e51b21aafee16. Registration: spec 19.2 (committed before this run). Per-cell environment overrides: n_sensors = N, uav_compute_hz = 3.0379e9 * N / 8, sensor_energy_budget_j = eta * 0.195574 (values in manifest.json). Rounding in the tables below: WS and success as fractions to 3 decimals, gaps in percentage points to 1 decimal; full precision is in the CSVs.
+
+Facts:
+1. **Stop rule not triggered** in either seed set (manifest stop_rule_triggered false). solver_flags.csv has a header and no rows in both folders: every UB-H-prio MILP solved to optimality (within the 120 s limit).
+2. **Room flag (optimisation gap >= 5.0 pp and CI low > 0) is True in all 9 cells on both seed sets.** Optimisation gap, validation: from 8.97 pp (N 8, eta 0.07) to 19.53 pp (N 24, eta 0.05); calibration: from 8.31 pp (N 8, eta 0.07) to 19.42 pp (N 24, eta 0.05). Smallest CI low bound: 8.38 pp (val), 7.72 pp (cal).
+3. **Information gap** (best centralised minus best decentralised): validation 1.98 pp (N 24, eta 0.03) to 16.06 pp (N 8, eta 0.07); calibration 1.83 pp (N 24, eta 0.03) to 15.47 pp (N 8, eta 0.07). In every cell the best centralised policy is OppPaced(1.5,2). The best decentralised policy is DecOppPaced(2,2) except at (N 24, eta 0.03) on both seed sets and (N 16, eta 0.03) on calibration, where it is DecOppPacedPrio(2,3,2).
+4. **Control (see last table):** at (N 8, eta 0.05) on calibration seeds, WS and Emergency success of OppPaced(1.5,2), OppPacedPrio(1.5,2,2,EDF), DecOppPaced(2,2) and LocalComputing equal the F-24 values exactly (absolute difference 0 in all printed digits). UB-H-prio differs by 1.1e-16 (floating-point, last digit). DecOppPacedPrio(2,3,2) is not in F-24 (F-24 ran k = 2 only), so it has no control value.
+5. LocalComputing WS is at most 0.011 in every cell and seed set (summary.csv).
+
+Tables.
+
+### Validation seeds 2000-2099 (reference)
+
+Gap table (WS as fraction, 3 decimals; gaps in pp, 1 decimal; CI = 95% paired percentile bootstrap)
+
+| N | eta | UB-H-prio WS | best centralised (WS) | best decentralised (WS) | optimisation gap pp [95% CI] | information gap pp [95% CI] | room flag |
+|---|---|---|---|---|---|---|---|
+| 8 | 0.03 | 0.518 | OppPaced(1.5,2) (0.379) | DecOppPaced(2,2) (0.344) | 13.8 [13.3, 14.3] | 3.5 [3.0, 4.0] | True |
+| 8 | 0.05 | 0.725 | OppPaced(1.5,2) (0.599) | DecOppPaced(2,2) (0.509) | 12.6 [12.0, 13.1] | 9.0 [8.2, 9.8] | True |
+| 8 | 0.07 | 0.846 | OppPaced(1.5,2) (0.756) | DecOppPaced(2,2) (0.595) | 9.0 [8.4, 9.6] | 16.1 [15.1, 17.0] | True |
+| 16 | 0.03 | 0.554 | OppPaced(1.5,2) (0.393) | DecOppPaced(2,2) (0.356) | 16.1 [15.7, 16.4] | 3.7 [3.3, 4.1] | True |
+| 16 | 0.05 | 0.783 | OppPaced(1.5,2) (0.608) | DecOppPaced(2,2) (0.532) | 17.5 [17.0, 17.9] | 7.6 [7.0, 8.2] | True |
+| 16 | 0.07 | 0.924 | OppPaced(1.5,2) (0.781) | DecOppPaced(2,2) (0.625) | 14.3 [13.9, 14.8] | 15.5 [14.5, 16.5] | True |
+| 24 | 0.03 | 0.566 | OppPaced(1.5,2) (0.394) | DecOppPacedPrio(2,3,2) (0.374) | 17.2 [16.9, 17.5] | 2.0 [1.5, 2.5] | True |
+| 24 | 0.05 | 0.799 | OppPaced(1.5,2) (0.603) | DecOppPaced(2,2) (0.536) | 19.5 [19.2, 19.9] | 6.7 [6.0, 7.5] | True |
+| 24 | 0.07 | 0.943 | OppPaced(1.5,2) (0.766) | DecOppPaced(2,2) (0.619) | 17.7 [17.3, 18.2] | 14.7 [13.7, 15.7] | True |
+
+Per policy: WS / Emergency success (3 decimals; UB-H-prio has no per-class success)
+
+| N | eta | UB-H-prio | OppPaced(1.5,2) | OppPacedPrio(1.5,2,2,EDF) | DecOppPaced(2,2) | DecOppPacedPrio(2,3,2) | LocalComputing |
+|---|---|---|---|---|---|---|---|
+| 8 | 0.03 | 0.518 | 0.379 / 0.222 | 0.290 / 0.422 | 0.344 / 0.180 | 0.324 / 0.435 | 0.000 / 0.000 |
+| 8 | 0.05 | 0.725 | 0.599 / 0.393 | 0.465 / 0.573 | 0.509 / 0.301 | 0.460 / 0.475 | 0.001 / 0.001 |
+| 8 | 0.07 | 0.846 | 0.756 / 0.532 | 0.591 / 0.613 | 0.595 / 0.381 | 0.548 / 0.468 | 0.009 / 0.003 |
+| 16 | 0.03 | 0.554 | 0.393 / 0.282 | 0.333 / 0.556 | 0.356 / 0.231 | 0.354 / 0.552 | 0.000 / 0.000 |
+| 16 | 0.05 | 0.783 | 0.608 / 0.462 | 0.528 / 0.764 | 0.532 / 0.375 | 0.510 / 0.625 | 0.001 / 0.000 |
+| 16 | 0.07 | 0.924 | 0.781 / 0.656 | 0.668 / 0.819 | 0.625 / 0.459 | 0.609 / 0.611 | 0.009 / 0.003 |
+| 24 | 0.03 | 0.566 | 0.394 / 0.295 | 0.346 / 0.603 | 0.358 / 0.244 | 0.374 / 0.623 | 0.000 / 0.000 |
+| 24 | 0.05 | 0.799 | 0.603 / 0.480 | 0.548 / 0.833 | 0.536 / 0.392 | 0.524 / 0.672 | 0.001 / 0.000 |
+| 24 | 0.07 | 0.943 | 0.766 / 0.657 | 0.685 / 0.872 | 0.619 / 0.460 | 0.617 / 0.638 | 0.008 / 0.003 |
+
+### Calibration seeds 1000-1099 (descriptive)
+
+Gap table (WS as fraction, 3 decimals; gaps in pp, 1 decimal; CI = 95% paired percentile bootstrap)
+
+| N | eta | UB-H-prio WS | best centralised (WS) | best decentralised (WS) | optimisation gap pp [95% CI] | information gap pp [95% CI] | room flag |
+|---|---|---|---|---|---|---|---|
+| 8 | 0.03 | 0.515 | OppPaced(1.5,2) (0.377) | DecOppPaced(2,2) (0.344) | 13.8 [13.4, 14.3] | 3.3 [2.8, 3.8] | True |
+| 8 | 0.05 | 0.718 | OppPaced(1.5,2) (0.594) | DecOppPaced(2,2) (0.508) | 12.4 [11.8, 12.9] | 8.7 [7.8, 9.5] | True |
+| 8 | 0.07 | 0.830 | OppPaced(1.5,2) (0.747) | DecOppPaced(2,2) (0.593) | 8.3 [7.7, 8.9] | 15.5 [14.6, 16.4] | True |
+| 16 | 0.03 | 0.562 | OppPaced(1.5,2) (0.399) | DecOppPacedPrio(2,3,2) (0.372) | 16.3 [15.9, 16.7] | 2.7 [2.1, 3.4] | True |
+| 16 | 0.05 | 0.790 | OppPaced(1.5,2) (0.616) | DecOppPaced(2,2) (0.541) | 17.4 [17.0, 17.8] | 7.5 [6.9, 8.2] | True |
+| 16 | 0.07 | 0.929 | OppPaced(1.5,2) (0.789) | DecOppPaced(2,2) (0.644) | 14.0 [13.4, 14.6] | 14.6 [13.5, 15.5] | True |
+| 24 | 0.03 | 0.567 | OppPaced(1.5,2) (0.396) | DecOppPacedPrio(2,3,2) (0.378) | 17.1 [16.9, 17.4] | 1.8 [1.3, 2.4] | True |
+| 24 | 0.05 | 0.802 | OppPaced(1.5,2) (0.608) | DecOppPaced(2,2) (0.529) | 19.4 [19.1, 19.8] | 7.9 [7.2, 8.5] | True |
+| 24 | 0.07 | 0.945 | OppPaced(1.5,2) (0.765) | DecOppPaced(2,2) (0.615) | 18.0 [17.5, 18.5] | 15.0 [14.0, 16.0] | True |
+
+Per policy: WS / Emergency success (3 decimals; UB-H-prio has no per-class success)
+
+| N | eta | UB-H-prio | OppPaced(1.5,2) | OppPacedPrio(1.5,2,2,EDF) | DecOppPaced(2,2) | DecOppPacedPrio(2,3,2) | LocalComputing |
+|---|---|---|---|---|---|---|---|
+| 8 | 0.03 | 0.515 | 0.377 / 0.225 | 0.285 / 0.405 | 0.344 / 0.176 | 0.325 / 0.419 | 0.000 / 0.000 |
+| 8 | 0.05 | 0.718 | 0.594 / 0.361 | 0.456 / 0.548 | 0.508 / 0.283 | 0.473 / 0.469 | 0.000 / 0.000 |
+| 8 | 0.07 | 0.830 | 0.747 / 0.513 | 0.582 / 0.578 | 0.593 / 0.373 | 0.549 / 0.455 | 0.010 / 0.006 |
+| 16 | 0.03 | 0.562 | 0.399 / 0.284 | 0.337 / 0.557 | 0.364 / 0.237 | 0.372 / 0.591 | 0.000 / 0.000 |
+| 16 | 0.05 | 0.790 | 0.616 / 0.465 | 0.540 / 0.781 | 0.541 / 0.376 | 0.524 / 0.643 | 0.001 / 0.001 |
+| 16 | 0.07 | 0.929 | 0.789 / 0.656 | 0.677 / 0.831 | 0.644 / 0.478 | 0.625 / 0.631 | 0.011 / 0.004 |
+| 24 | 0.03 | 0.567 | 0.396 / 0.297 | 0.345 / 0.587 | 0.362 / 0.250 | 0.378 / 0.620 | 0.000 / 0.000 |
+| 24 | 0.05 | 0.802 | 0.608 / 0.480 | 0.550 / 0.820 | 0.529 / 0.382 | 0.520 / 0.661 | 0.001 / 0.001 |
+| 24 | 0.07 | 0.945 | 0.765 / 0.649 | 0.687 / 0.864 | 0.615 / 0.447 | 0.615 / 0.629 | 0.010 / 0.004 |
+
+### Control: (N 8, eta 0.05), calibration seeds vs F-24 (`results/e1_gate_2026-12-01/summary.csv`, gate.json)
+
+| policy | F1 sweep WS | F-24 WS | abs diff | sweep E | F-24 E | abs diff |
+|---|---|---|---|---|---|---|
+| OppPaced(1.5,2) | 0.5943810006367068 | 0.5943810006367068 | 0.00e+00 | 0.36111168953165856 | 0.36111168953165856 | 0.00e+00 |
+| OppPacedPrio(1.5,2,2,EDF) | 0.4556852129232494 | 0.4556852129232494 | 0.00e+00 | 0.5483076715252412 | 0.5483076715252412 | 0.00e+00 |
+| DecOppPaced(2,2) | 0.5075447727724123 | 0.5075447727724123 | 0.00e+00 | 0.28290172203957037 | 0.28290172203957037 | 0.00e+00 |
+| LocalComputing | 0.00023018203170874926 | 0.00023018203170874926 | 0.00e+00 | 0.0 | 0.0 | 0.00e+00 |
+| UB-H-prio | 0.7180705058347027 | 0.7180705058347026 (gate.json) | 1.11e-16 | - | - | - |
+
+Reading (plain, no more than the numbers show). In all nine cells both seed sets show an optimisation gap above 5 pp with a CI that excludes 0, so the necessary condition of spec 19.2 holds everywhere in this grid, not only at the env-v3.3 cell. The optimisation gap is largest at eta 0.05 for N 16 and N 24 and shrinks as eta grows at N 8. The information gap grows with eta in every N. Between the two seed sets the largest per-cell difference is 0.66 pp for the optimisation gap and 1.11 pp for the information gap; the calibration run is descriptive.
+
+Limitations. (1) The optimisation gap is against the UB-H-prio relaxation (interference ignored, cheapest possible offload energy); F-20 showed that such a gap can mostly be skipped tasks, so a True room flag is a necessary condition for learning headroom, not evidence that a learned method can close it. (2) The policies' constants are frozen from the E3 and F-24 selections and were not re-tuned per cell; a cell where a different constant would be better is not detected. (3) UAV CPU is scaled with N so that rho = 1.6 in expectation (spec 19.2); other scalings are not tested. (4) Nominal mode only; no OOD scenario, no learned method, no LLM. (5) 100 episodes per (cell, seed set); the CIs are over episodes of one environment seed set. (6) Per spec 19.2, F1 does not select an operating point; the (N, eta) cells for F2 are a HUMAN decision.
