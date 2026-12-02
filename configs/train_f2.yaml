@@ -1,0 +1,51 @@
+# F2 training configuration (docs/lin2025_spec.md 19.4b, HUMAN decisions 2026-12-02). configs/train_lin2025.yaml is NOT
+# edited (results/e3_frozen_2026-12-01/frozen.json hashes it). Use with --env-config configs/lin2025_v3_3.yaml
+# (N = 8, eta = 0.05) and --out results/f2_runs_<date>/<name>. Variants, each 50000 episodes x seeds 0-2:
+#   --algo fast_loop_gru  (section fast_gru)   -> fast_loop_gru_v3_3_seed{0,1,2}
+#   --algo fast_loop      (section fast)       -> fast_loop_v3_3_seed{0,1,2}_50k  (matched MLP control)
+# Only the last checkpoint (final.pt at 50000 episodes) is reported (A-59). Tags: A-23 = locked, A-56..A-59 = F2.
+
+episodes: 50000      # spec 19.4 / A-58 (A-23 stays 20000 for the MLP runs of E2/E3)
+training_seeds: [0, 1, 2]   # informational: one run per seed via --seed
+eval_every: 500      # A-23 (locked); monitor only, selects nothing (A-59)
+eval_episodes: 20    # A-23 (locked); validation seeds 2000.. (A-36)
+ckpt_every: 500      # A-23 (locked)
+
+fast:                      # env-v3.3 fast loop, variant 2 (spec 18.8): pd_es with the D2-frozen constants + ensemble
+  actor_lr: 3.0e-4         # same as mappo (A-23)
+  critic_lr: 5.0e-5
+  gamma: 0.9
+  gae_lambda: 0.95
+  clip: 0.2
+  epochs: 10
+  minibatch: 320
+  rollout_episodes: 32
+  actor_hidden: 128
+  critic_hidden: [64, 32]
+  ent_coef: 0.01
+  alpha_max: 2.5           # E-11
+  eta_lambda: 0.003        # D2-frozen (spec 17.7)
+  delta: 0.1               # E-12
+  beta_deplete: 0          # D2-frozen (spec 17.7)
+  lambda0: 0.0
+  n_ensemble: 5            # E-15 trigger heads (spec 18.8)
+  ensemble_mask_p: 0.5     # Bernoulli bootstrap mask
+fast_gru:                  # F2 recurrent fast loop (spec 19.4b): same constants as `fast`; GRU actor/critic/heads (A-56..A-58)
+  actor_lr: 3.0e-4         # same as mappo (A-23)
+  critic_lr: 5.0e-5
+  gamma: 0.9
+  gae_lambda: 0.95
+  clip: 0.2
+  epochs: 10
+  minibatch: 320
+  rollout_episodes: 32
+  actor_hidden: 128        # A-56: Linear(23,128)+ReLU6 -> GRU(128->128) -> Linear(128,10)
+  critic_hidden: [64, 32]  # A-56: Linear(86,64)+ReLU6 -> GRU(64->32) -> Linear(32,1); also each ensemble head
+  ent_coef: 0.01
+  alpha_max: 2.5           # E-11
+  eta_lambda: 0.003        # D2-frozen (spec 17.7)
+  delta: 0.1               # E-12
+  beta_deplete: 0          # D2-frozen (spec 17.7)
+  lambda0: 0.0
+  n_ensemble: 5            # E-15 trigger heads (spec 18.8)
+  ensemble_mask_p: 0.5     # Bernoulli bootstrap mask

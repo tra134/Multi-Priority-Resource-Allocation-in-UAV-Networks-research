@@ -7,7 +7,7 @@ variants 2-4 (spec 17.3, 17.5), configured by the training-config section `pdes`
 
 from __future__ import annotations
 
-ALGOS = ("maddpg", "mappo", "es_fixed", "es_adaptive", "pd_es", "fast_loop")
+ALGOS = ("maddpg", "mappo", "es_fixed", "es_adaptive", "pd_es", "fast_loop", "fast_loop_gru")
 
 
 def config_section(algo: str) -> str:
@@ -16,6 +16,8 @@ def config_section(algo: str) -> str:
         raise ValueError(f"unknown algo {algo!r}; choose from {ALGOS}")
     if algo == "fast_loop":
         return "fast"
+    if algo == "fast_loop_gru":
+        return "fast_gru"
     return "pdes" if algo in ("es_fixed", "es_adaptive", "pd_es") else algo
 
 
@@ -36,6 +38,12 @@ def make_learner(algo: str, env, train_cfg: dict, fos: bool, seed: int):
         from uavmec.agents.fast_loop import FastLoopMAPPO
 
         learner = FastLoopMAPPO(*args)
+        learner.bind_env(env)
+        return learner
+    if algo == "fast_loop_gru":
+        from uavmec.agents.recurrent import FastLoopGRU
+
+        learner = FastLoopGRU(*args)
         learner.bind_env(env)
         return learner
     from uavmec.agents.pd_es import PDESMAPPO
