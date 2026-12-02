@@ -63,7 +63,8 @@ class OpenAICompatClient:
                  temperature: float = 0.0, cache_dir=None, transport=None, clock=time.perf_counter,
                  system: str = SYSTEM, sleep=time.sleep, min_interval_s: float = 0.0, retry_429_s=(),
                  backoff_base_s: float | None = None, backoff_max_s: float = 60.0, max_retries: int = 5,
-                 lock_path=None, call_cap: int | None = None, counter_path=None):
+                 lock_path=None, call_cap: int | None = None, counter_path=None, p_base_s: float | None = None,
+                 p_max_s: float = 8.0, halve_after: int = 5):
         """min_interval_s: wall-clock pacing between request starts; retry_429_s: fixed back-off waits before each
         retry after HTTP 429 (spec 18.9: 0.5 s and (1.0, 2.0)). Waits are not part of the returned latency.
 
@@ -100,6 +101,13 @@ class OpenAICompatClient:
         self.lock_path = None if lock_path is None else Path(lock_path)
         if self.lock_path is not None:
             self.lock_path.parent.mkdir(parents=True, exist_ok=True)
+        # Adaptive pacing (spec 19.7c, A-65): on iff p_base_s is given; p replaces min_interval_s as the minimum gap
+        # between request starts, doubles (max p_max_s) after an HTTP 429, halves (min p_base_s) after halve_after
+        # consecutive client-level successes; a non-429 failure keeps p and resets the streak; Retry-After is ignored.
+        self.p_base = None if p_base_s is None else float(p_base_s)
+        self.p_max, self.halve_after = float(p_max_s), int(halve_after)
+        self._p = self.p_base
+        self._streak = 0
         self.call_cap = None if call_cap is None else int(call_cap)
         if counter_path is None and self.lock_path is not None and self.call_cap is not None:
             counter_path = self.lock_path.with_name(self.lock_path.name + ".count")  # next to the lock (19.6b (0))
@@ -109,7 +117,7 @@ class OpenAICompatClient:
         self._mem_count = 0
         self._last_start: float | None = None
         self._n = {"calls": 0, "cached": 0, "network_attempts": 0, "successes": 0, "failures": 0,
-                   "http_429_failures": 0, "budget_refused": 0}
+                   "http_429_failures": 0, "budget_refused": 0, "doublings": 0, "halvings": 0}
         self.log: list[dict] = []
 
     @classmethod
@@ -135,6 +143,7 @@ class OpenAICompatClient:
         n["failure_rate"] = n["failures"] / done if done else 0.0
         n["budget_count"] = self._read_count()
         n["call_cap"] = self.call_cap
+        n["p_s"] = self._p
         return n
 
     def _read_count(self) -> int:
@@ -178,6 +187,26 @@ class OpenAICompatClient:
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
 
+    def _adapt(self, outcome: str) -> None:
+        """Update p and the success streak after a call outcome: "ok", "429" or "fail" (no-op if not adaptive)."""
+        if self._p is None:
+            return
+        if outcome == "ok":
+            self._streak += 1
+            if self._streak >= self.halve_after:
+                new = max(self.p_base, self._p / 2)
+                self._n["halvings"] += new != self._p
+                self._p, self._streak = new, 0
+        elif outcome == "429":
+            new = min(self.p_max, 2 * self._p)
+            self._n["doublings"] += new != self._p
+            self._p, self._streak = new, 0
+        else:
+            self._streak = 0
+
+    def _adapt_fields(self, p_call) -> dict:
+        return {} if p_call is None else {"p_s": p_call, "streak": self._streak}
+
     def _get_last(self):
         return self._last_start
 
@@ -198,6 +227,8 @@ class OpenAICompatClient:
             return rec["text"], float(rec["latency_s"])
         headers = {"Authorization": f"Bearer {self._key}", "Content-Type": "application/json"}
         waited, retries, sent, refused = 0.0, 0, 0, False
+        p_call = self._p  # p in force when this call is paced
+        gap = self.min_interval if self._p is None else self._p
         while True:
             with self._slot() as (get_last, set_last):
                 if self.call_cap is not None:  # checked under the flock before every HTTP attempt (retries too)
@@ -211,8 +242,8 @@ class OpenAICompatClient:
                 now = self.clock()
                 if last is not None and last > now:
                     last = None  # R1: stored by another boot/clock (a start in the future): ignore it
-                if last is not None and self.min_interval > 0:
-                    w = min(last + self.min_interval - now, self.min_interval)
+                if last is not None and gap > 0:
+                    w = min(last + gap - now, gap)
                     if w > 0:
                         self.sleep(w)
                         waited += w
@@ -240,13 +271,14 @@ class OpenAICompatClient:
                 continue
             self._n["failures"] += 1
             self._n["http_429_failures"] += status == 429
-            self.log.append({"cached": False, "error": err, "http_status": status, "latency_s": lat,
+            self._adapt("429" if status == 429 else "fail")
+            self.log.append({**self._adapt_fields(p_call), "cached": False, "error": err, "http_status": status, "latency_s": lat,
                              "wait_s": waited, "retries": retries, "key": key,
                              "inference_latency_ms": 1000.0 * lat, "rate_limit_wait_ms": 1000.0 * waited})
             return "", lat
         if refused:  # the cap is reached: no request was sent; not a failure (spec 19.6b (0), tests (8), (10), (11))
             self._n["budget_refused"] += 1
-            self.log.append({"cached": False, "error": "budget_cap", "http_status": None, "latency_s": 0.0,
+            self.log.append({**self._adapt_fields(p_call), "cached": False, "error": "budget_cap", "http_status": None, "latency_s": 0.0,
                              "wait_s": waited, "retries": max(0, sent - 1), "key": key,
                              "inference_latency_ms": 0.0, "rate_limit_wait_ms": 1000.0 * waited})
             return BudgetRefusal()
@@ -255,7 +287,9 @@ class OpenAICompatClient:
                "total_tokens": usage.get("total_tokens")}
         if path is not None:
             path.write_text(json.dumps(rec))
-        self.log.append({**{k: v for k, v in rec.items() if k != "text"}, "cached": False, "error": None,
+        self._adapt("ok")
+        self.log.append({**{k: v for k, v in rec.items() if k != "text"}, **self._adapt_fields(p_call),
+                         "cached": False, "error": None,
                          "http_status": None, "wait_s": waited, "retries": retries, "key": key,
                          "inference_latency_ms": 1000.0 * lat, "rate_limit_wait_ms": 1000.0 * waited})
         self._n["successes"] += 1
