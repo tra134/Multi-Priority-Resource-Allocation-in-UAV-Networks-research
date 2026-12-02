@@ -55,10 +55,10 @@ def main(argv=None) -> int:
         return 2
 
     import pandas as pd
-    from uavmec.env.lin_env import LinMECEnv
 
     from uavmec.baselines.policies import POLICIES
     from uavmec.config import load_config
+    from uavmec.env.lin_env import LinMECEnv
     from uavmec.eval.metrics import aggregate_episodes, bootstrap_ci
     from uavmec.eval.runner import evaluate
 

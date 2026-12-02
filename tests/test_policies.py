@@ -2,8 +2,6 @@ import pytest
 
 pytest.importorskip("uavmec.env.lin_env")
 
-from uavmec.env.lin_env import LinMECEnv
-
 from uavmec.baselines.policies import (
     GreedyLocalOrOffload,
     LocalComputing,
@@ -11,6 +9,7 @@ from uavmec.baselines.policies import (
     RandomPolicy,
 )
 from uavmec.config import load_config
+from uavmec.env.lin_env import LinMECEnv
 
 
 def make(mode="POS"):

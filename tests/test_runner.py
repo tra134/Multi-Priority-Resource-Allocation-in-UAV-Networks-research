@@ -6,10 +6,9 @@ import pytest
 
 pytest.importorskip("uavmec.env.lin_env")
 
-from uavmec.env.lin_env import LinMECEnv
-
 from uavmec.baselines.policies import RandomPolicy
 from uavmec.config import load_config
+from uavmec.env.lin_env import LinMECEnv
 from uavmec.eval.runner import evaluate
 
 ROOT = Path(__file__).resolve().parents[1]
