@@ -767,3 +767,14 @@ Scripts of this direction refuse 5000-7099 and refuse 8000-8099 unless an explic
 
 ### 19.5 F3: freeze and fresh test
 Tag `f3-frozen` with frozen.json (sha256 of weights, configs, thresholds, prompts, scripts), then one run on 8000-8099. Hypotheses and the test protocol are registered in 19.6 before the tag (not written yet).
+
+
+### 19.6 Amendment (2026-12-02, before any code of the slow-loop upgrade)
+
+**Scope (HUMAN brief 2026-12-02; registration text only: no code, no run, no commit).**
+1. **M4 slow-loop upgrade.** The design is `docs/extension_design.md` Section 15 (E-18 to E-22): hybrid trigger (uncertainty plus a sliding window of W = 10 slots with the variance of the per-slot completion fraction and the run length of consecutive Emergency-miss slots, thresholds from nominal validation 2000-2099 only), compact 5-block prompt with pre/post-directive energy estimates, rate-limit pacer (19.3) with a 1000 ms latency bound and rule fallback. It is test-first (tests listed in design 15.4 must be seen failing before any code). Choices not stated by the HUMAN are marked "design choice (proposed)" in Section 15 and wait for HUMAN confirmation (O-24, O-25 there). Assumption entries (A-n) for them are added to Section 6 together with the spec amendment that freezes the prompt.
+2. **F2 DRL upgrade, exactly as 19.4:** GRU actor and critic (per-slot input stays obs_i, 23 features, observation parity; hidden state reset at each episode start, carried over the H = 10 slots; centralised critic input s_t), training reward unchanged (class weights (3, 2, 1), already E-7), **50 000 episodes x 3 training seeds** per trained variant. Training is not approved yet; O-20..O-23 of 19.4 remain open. Its results will be **finding F-28** (F-n numbers are results; F-27 is the F1 sensitivity sweep of 19.2).
+
+**Seeds (restated from 19.1).** Closed permanently: 5000-5099, 6000-6099, 7000-7099. Fresh test: **8000-8099**, opened exactly once, after tag `f3-frozen`. Calibration 1000-1099, validation 2000-2099 as in 19.1. All M4 thresholds, prompts and parameters are fixed on validation (nominal only) and recorded in the frozen record before 8000-8099 is touched.
+
+**Not yet registered.** The hypotheses and the test protocol of the M4 upgrade for 8000-8099 are **not registered** (19.5 states that they are registered before the `f3-frozen` tag). The F1 and F2 hypotheses are also not registered. Note: 19.5 refers to its hypotheses as "19.6"; this amendment takes that number, so the hypotheses section will be numbered 19.7 (19.5 is not edited).
