@@ -178,3 +178,119 @@ def test_429_after_retries_is_a_failure(tmp_path):
     text, lat = c.complete("x")
     assert text == "" and lat == pytest.approx(0.3)
     assert c.log[-1]["http_status"] == 429 and c.log[-1]["retries"] == 2
+
+
+# ---- spec 19.3 / P-045: exponential back-off, log fields, stats, cross-process lock (fake clock, no network) ----
+
+def exp_client(tmp_path, ft, tr, **kw):
+    kw = {"min_interval_s": 0.0, "backoff_base_s": 1.0, "backoff_max_s": 5.0, "max_retries": 4, **kw}
+    return OpenAICompatClient("https://example.invalid/v1", KEY, "m", cache_dir=tmp_path / "c", transport=tr,
+                              clock=ft.clock, sleep=ft.sleep, **kw)
+
+
+def test_pacing_between_request_starts_new_params(tmp_path):
+    ft = FakeTime()
+    c = exp_client(tmp_path, ft, TimedTransport(ft, dur=0.1), min_interval_s=2.0)
+    c.complete("a")
+    c.complete("b")
+    c.complete("c")
+    assert ft.slept == [pytest.approx(1.9), pytest.approx(1.9)]  # start-to-start spacing is 2.0 s
+
+
+def test_exponential_backoff_sequence_capped(tmp_path):
+    ft = FakeTime()
+    c = exp_client(tmp_path, ft, TimedTransport(ft, dur=0.3, n429=4))
+    text, lat = c.complete("x")
+    assert json.loads(text) == ANSWER and lat == pytest.approx(0.3)
+    assert ft.slept == [1.0, 2.0, 4.0, 5.0]  # min(5, 1 * 2**r), r = 0..3
+    assert c.log[-1]["retries"] == 4 and c.log[-1]["error"] is None
+
+
+def test_failure_after_max_retries_returns_empty_and_logs_429(tmp_path):
+    ft = FakeTime()
+    tr = TimedTransport(ft, dur=0.3, n429=99)
+    c = exp_client(tmp_path, ft, tr, max_retries=3)
+    text, lat = c.complete("x")
+    assert text == "" and lat == pytest.approx(0.3)
+    assert ft.slept == [1.0, 2.0, 4.0] and len(tr.calls) == 4  # 1 try + 3 retries
+    assert c.log[-1]["http_status"] == 429 and c.log[-1]["retries"] == 3
+
+
+def test_retry_429_s_given_keeps_fixed_waits_over_exponential(tmp_path):
+    ft = FakeTime()
+    c = exp_client(tmp_path, ft, TimedTransport(ft, dur=0.3, n429=2), retry_429_s=(0.7, 0.8))
+    c.complete("x")
+    assert ft.slept == [0.7, 0.8]
+
+
+def test_new_log_fields(tmp_path):
+    ft = FakeTime()
+    c = exp_client(tmp_path, ft, TimedTransport(ft, dur=0.3, n429=2), min_interval_s=0.5)
+    c.complete("x")
+    rec = c.log[-1]
+    assert rec["inference_latency_ms"] == pytest.approx(300.0)  # final attempt only
+    assert rec["rate_limit_wait_ms"] == pytest.approx(3000.0)  # back-off 1.0 + 2.0; start spacing already > 0.5
+    assert rec["latency_s"] == pytest.approx(0.3) and rec["wait_s"] == pytest.approx(3.0)
+    c.complete("y")  # pacing wait: previous start was 0.3 s ago -> waits 0.2 s
+    assert c.log[-1]["rate_limit_wait_ms"] == pytest.approx(200.0)
+    ft2 = FakeTime()
+    f = exp_client(tmp_path / "f", ft2, TimedTransport(ft2, dur=0.3, n429=99), max_retries=1)
+    f.complete("z")
+    assert f.log[-1]["inference_latency_ms"] == pytest.approx(300.0)
+    assert f.log[-1]["rate_limit_wait_ms"] == pytest.approx(1000.0)
+
+
+def test_stats(tmp_path):
+    ft = FakeTime()
+    tr = TimedTransport(ft, dur=0.1, n429=2)
+    c = exp_client(tmp_path, ft, tr, max_retries=1)
+    c.complete("a")  # attempts 1,2 -> 429 -> failure
+    c.complete("b")  # 3rd attempt succeeds
+    c.complete("b")  # cached
+    s = c.stats()
+    assert s["calls"] == 3 and s["cached"] == 1 and s["network_attempts"] == 3
+    assert s["successes"] == 1 and s["failures"] == 1 and s["http_429_failures"] == 1
+    assert s["failure_rate"] == pytest.approx(0.5)
+    assert KEY not in str(s)
+
+
+def test_lock_serialises_clients_and_shares_last_start(tmp_path):
+    import fcntl
+
+    ft = FakeTime()
+    lock = tmp_path / "llm.lock"
+    held = []
+
+    class Probe(TimedTransport):
+        def __call__(self, url, headers, payload, timeout):
+            with open(lock, "a") as f:  # another open file description must not get the lock mid-request
+                try:
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    held.append(False)
+                    fcntl.flock(f, fcntl.LOCK_UN)
+                except BlockingIOError:
+                    held.append(True)
+            return super().__call__(url, headers, payload, timeout)
+
+    a = exp_client(tmp_path / "a", ft, Probe(ft, dur=0.1), min_interval_s=2.0, lock_path=lock)
+    b = exp_client(tmp_path / "b", ft, Probe(ft, dur=0.1), min_interval_s=2.0, lock_path=lock)
+    a.complete("p")
+    b.complete("q")  # a different client object must wait for a's start time (read from the lock file)
+    assert held == [True, True]
+    assert ft.slept == [pytest.approx(1.9)]
+    assert b.log[-1]["rate_limit_wait_ms"] == pytest.approx(1900.0)
+    with open(lock, "a") as f:  # released after the calls
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def test_stale_lock_file_wait_is_capped(tmp_path):
+    """R1: a stored start time from another boot/clock (far in the future) must not hang the client."""
+    ft = FakeTime()
+    ft.t = 100.0
+    lock = tmp_path / "llm.lock"
+    lock.write_text(repr(1e6))
+    c = exp_client(tmp_path / "a", ft, TimedTransport(ft, dur=0.1), min_interval_s=2.0, lock_path=lock)
+    c.complete("p")
+    assert sum(ft.slept) <= 2.0 + 1e-9
+    # a stored value from the future is ignored entirely
+    assert ft.slept == []
