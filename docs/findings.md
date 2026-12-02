@@ -553,3 +553,25 @@ Per policy: WS / Emergency success (3 decimals; UB-H-prio has no per-class succe
 Reading (plain, no more than the numbers show). In all nine cells both seed sets show an optimisation gap above 5 pp with a CI that excludes 0, so the necessary condition of spec 19.2 holds everywhere in this grid, not only at the env-v3.3 cell. The optimisation gap is largest at eta 0.05 for N 16 and N 24 and shrinks as eta grows at N 8. The information gap grows with eta in every N. Between the two seed sets the largest per-cell difference is 0.66 pp for the optimisation gap and 1.11 pp for the information gap; the calibration run is descriptive.
 
 Limitations. (1) The optimisation gap is against the UB-H-prio relaxation (interference ignored, cheapest possible offload energy); F-20 showed that such a gap can mostly be skipped tasks, so a True room flag is a necessary condition for learning headroom, not evidence that a learned method can close it. (2) The policies' constants are frozen from the E3 and F-24 selections and were not re-tuned per cell; a cell where a different constant would be better is not detected. (3) UAV CPU is scaled with N so that rho = 1.6 in expectation (spec 19.2); other scalings are not tested. (4) Nominal mode only; no OOD scenario, no learned method, no LLM. (5) 100 episodes per (cell, seed set); the CIs are over episodes of one environment seed set. (6) Per spec 19.2, F1 does not select an operating point; the (N, eta) cells for F2 are a HUMAN decision.
+
+## F-28 | 2026-12-02 | F2 recurrent fast loop (GRU) passes G-F2.1-G-F2.3 on validation: WS 0.4546 vs MLP-50k control 0.4519 (+0.26 pp, 95% CI [-0.19, +0.72]); not worse, no evidence of better
+
+Source: training `results/f2_runs_2026-12-02/` (6 runs, 50 000 episodes each, commit 4f74518, `configs/lin2025_v3_3.yaml`, `configs/train_f2.yaml`, local CPU, final.pt only per A-59; final.pt sha256[:16] gru s0 a734d9a71f62a9ae, s1 6201f918f60280b1, s2 7351a47dc013c2fc, mlp50k s0 e42e20009e13d4ce, s1 209351127ee07770, s2 b3410508f2dbb995). Evaluation `results/f2_eval_2026-12-02/` (eval_run.py sha256 dde52868cdf29cf9..., aggregate.py 789c559c12a3448b..., gates.json d6a5dbcc37e8a8a6...), validation seeds 2000-2099 only, llm_client none, protocol identical to F-25 (run_episodes, SlowLoop("none"), default directive, greedy). Bootstrap: paired percentile over the 100 episodes, 10 000 resamples, RNG seed 0. Registration: spec 19.4b (gates G-F2.1-G-F2.4, A-56..A-59), committed before training. Independent review in `results/f2_eval_2026-12-02/review/`.
+
+Facts:
+1. **G-F2.1 pass:** T2 passes on all 6 runs (no NaN/inf; best-minus-last validation success at most 2.81 pp). T1 Delta (reported): GRU -1.73, -0.23, +0.85 pp; MLP-50k +0.38, -0.52, +0.04 pp.
+2. **G-F2.2 pass:** 0 G-E4 violations on 1 000 validation slots per run, with the default directive and with one random valid directive per slot, in all 6 runs.
+3. **G-F2.3 pass:**
+
+| | seed 0 | seed 1 | seed 2 | mean |
+|---|---|---|---|---|
+| WS GRU | 0.4644 | 0.4492 | 0.4500 | 0.4546 |
+| WS MLP-50k | 0.4554 | 0.4414 | 0.4590 | 0.4519 |
+| diff (pp) | +0.90 | +0.79 | -0.90 | +0.26 [95% CI -0.19, +0.72] |
+
+   Threshold: mean diff >= -1.0 pp. Descriptive: WS(GRU) - F-25 (0.43329) = +2.13 pp; WS(MLP-50k) - F-25 = +1.86 pp.
+4. Mean class success over 3 seeds (GRU / MLP-50k), descriptive: Emergency 0.217 / 0.212, Important 0.689 / 0.633, Normal 0.445 / 0.513.
+5. **G-F2.4 (diagnostic):** on every checkpoint all trigger components are active and no trigger is degenerate. GRU tau_u 0.140 / 0.161 / 0.150 (u fire rate 0.050), tau_k = 9, union fire rate 0.25-0.28 without cool-down (MLP-50k: 0.25-0.29). Computed with the m4.py functions; the 19.6b (j) report script and thresholds.json do not exist yet.
+6. **F2 outcome: pass** (G-F2.1, G-F2.2, G-F2.3 hold on the 3-seed mean).
+
+Limitations: the sign of the GRU-MLP difference changes across training seeds, and the CI resamples episodes of one deterministic evaluation, not training seeds, so it understates uncertainty; the result supports "not worse than the MLP", not "better". The GRU has about 24x more actor parameters than the MLP (capacity confound, 19.4b). The gain over F-25 is mostly the larger training budget (50 000 vs 20 000 episodes), as the matched control shows. Validation only; no test-seed result.
