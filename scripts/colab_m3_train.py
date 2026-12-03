@@ -83,6 +83,8 @@ def main(argv=None) -> int:
         print(f"refuse: HEAD {head[:10]} dirty={dirty} expect={args.expect_commit}", file=sys.stderr)
         return 2
     drive, local = Path(args.drive_dir), Path(args.local_dir)
+    local.mkdir(parents=True, exist_ok=True)
+    drive.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ, OMP_NUM_THREADS="1", MKL_NUM_THREADS="1", UAVMEC_TORCH_THREADS="1")
     pending, running, rc = list(args.seeds), {}, {}
     stop = threading.Event()
