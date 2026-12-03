@@ -1107,3 +1107,71 @@ Not changed by this section (checked against the earlier text): the PD reference
 
 **Blocks for Section 6** (same table format as A-64..A-69):
 
+
+## 20. Direction (g): Residual Analytical-MARL and Safe Two-Timescale OOD Control (registered 2026-12-03, before any code, training or run of this direction)
+
+**Approval (HUMAN, 2026-12-03):** the formulas E-23 to E-30 and the decisions O-27 to O-31 (20.7) are approved. Approved next: implementation (test-first), independent review, local smoke run, and the Colab command package for M3' training. Not approved: training itself, opening 9000-9099, any evaluation on it, any real LocalLLM run. Math and design: `docs/extension_design.md` Section 16 (E-23 to E-30; this design file and `plan.md` are local-only by the HUMAN's rule and are not in the repository; the formulas are binding as approved on 2026-12-03 and the interface and constants are repeated in 20.8 and in the tests). Result IDs reserved: F-31 (H-R1, M2 + M3'), F-32 (H-R2, M4' and the LocalLLM arm). Assumptions: A-72 to A-79 (table at the end of this section, to be copied into Section 6 at the first code commit).
+
+**Why a new direction.** F-29: the GRU fast loop with the rule arbiter (A1) gains +0.56 pp Emergency in the OOD windows (threshold +3.0 pp) and is below the analytical heuristics in WS and Emergency; the LLM arm was not measured (P-063, HTTP 429). F-27: the optimisation gap UB-H-prio minus the best centralised heuristic is 8.3-19.5 pp, so coordination room exists. Direction (g) keeps the analytical heuristic as the base and lets learning act only as a bounded correction.
+
+### 20.1 Seeds (HUMAN decision 2026-12-03)
+| Use | Range |
+|---|---|
+| Calibration (smoke, debugging, descriptive) | 1000-1099 |
+| Validation (training-time evaluation, M3' checkpoint choice, M4' constants, trigger thresholds) | 2000-2099 |
+| Closed permanently (never read again for tuning, selection or claims) | 5000-5099, 6000-6099, 7000-7099, 8000-8099 (the whole range 5000-8099 is closed) |
+| **Fresh test of direction (g)** | **9000-9099**, opened exactly once per phase (20.6), after the tag `r1-frozen` |
+Training uses the training reset seeds of Section 8, never a validation or test seed. Scripts of this direction refuse 5000-8099, and refuse 9000-9099 unless an explicit final-test flag is given. Disclosure: the validation seeds 1000-1099 and 2000-2099 were used in earlier selections (19.7b); nothing in 20 is selected on them without that being stated.
+
+### 20.2 Layers (each has a switch; zero residual and default directive reproduce the layer below bit for bit)
+- **M1 (premise).** F-27: UB-H-prio minus the best centralised heuristic is 8.3-19.5 pp (information gap 1.8-16.1 pp) on env-v3.3 over N x eta. M1 is not an algorithm. It fixes where the room lies, and it is the reference arm UB-H-prio in 20.4.
+- **M2 (base policy).** `DecOpportunisticPacedPrio(m = 2, k = 3, s = 2)` (F-30: selected configuration; WS 0.4600 validation, about 0.465 test). Per-slot analytical energy allowance `A = k / s^c * E / (H - t)` and the UAV score of A-49. Math: E-23.
+- **M3' (PD-Res-MAPPO).** Decentralised actor with input exactly `obs_i` (23 features) that outputs a bounded residual `(Delta_m, Delta_k, Delta_b)` modifying M2's margin, class pacing factor and UAV-score load weight. Last layer initialised to exactly zero. Hard shield E-24, primal-dual shaping E-12(a). Math: E-25 to E-27.
+- **M4' (Safe Two-Timescale OOD Arbiter).** Hybrid trigger (E-19, 19.6b; thresholds per checkpoint from nominal validation) on M2 + M3'. Output: Directive v2 `(gamma_Emg, reserved_subcarriers, ttl_slots, source)` with `gamma_Emg in [1.0, 2.0]`. Two branches: M4'-Rule (deterministic, primary) and M4'-LocalLLM (open-source model run locally, optional, descriptive). No external API. Math: E-28 to E-30.
+
+### 20.3 Hypotheses (HUMAN decision 2026-12-03; guardrails added by the HUMAN's answer on H-R1)
+Environment: env-v3.3 (`configs/lin2025_v3_3.yaml`, unchanged), modes nominal, O1 (surge), O2 (CPU drop), O3 (load concentration), seeds 9000-9099, 100 episodes per mode. Learned arms: per-episode mean over 3 training seeds (checkpoints), as 19.7. Statistics: paired percentile bootstrap 95% CI, 10 000 resamples, RNG seed 0; threshold tolerance 1e-9 (A-71 rule 1). Window metric: Emergency success in the OOD window pooled over O1-O3, episodes with no Emergency task in the window dropped (19.7, A-71 rule 2).
+
+- **H-R1 (M2 + M3' vs M2, nominal).** PASS iff all hold: (i) WS(M2 + M3') - WS(M2) >= +2.5 pp on nominal; (ii) the CI lower bound of (i) is > 0; (iii) Emergency success (`success_E`, nominal) of M2 + M3' >= that of M2 - 1.0 pp (mean; CI reported only). Reason for (iii): DecOppPaced (s = 1, no priority) already beats M2 by about +4.2 pp WS on 8000-8099 and loses about 18 pp Emergency (F-29); (iii) stops M3' from passing (i) by dropping the priority.
+- **H-R2 (M2 + M3' + M4'-Rule vs M2, OOD).** PASS iff all hold: (i) pooled OOD-window Emergency success of the full arm minus that of M2 >= +4.0 pp; (ii) the CI lower bound of (i) > 0; (iii) G-E4 safe: zero energy-cap violations and zero reserved-subcarrier violations in every slot of every run of the full arm and of M2 + M3'; (iv) guardrail: WS(full) >= WS(M2 + M3') - 1.0 pp on nominal and on pooled OOD (same dropped set). Condition (iv) is a registration choice of this preparation (not in the HUMAN's wording); it stops M4' from buying Emergency success with a large WS loss. Confirmed by the HUMAN (O-27, 2026-12-03).
+- **Decomposition (descriptive, no threshold).** H-R2 compares with M2 and so mixes M3' and M4'. The paired difference full minus M2 + M3' (the M4' part) and M2 + M3' minus M2 (the M3' part) in the OOD window are reported with CIs, as is X1 (20.4).
+- **H-R3 (descriptive).** M2 + M3' minus PD-ES-MAPPO and minus MAPPO, WS and Emergency, nominal and OOD, with CIs. **H-R4 (descriptive).** M4'-LocalLLM minus M4'-Rule in the same setting; "not measured" if the infrastructure fraction (20.6 (c)) > 0.5.
+- No multiplicity correction: H-R1 and H-R2 are two separate pre-registered tests, each against its own threshold. "Inert" trigger components of a checkpoint are reported "untested" as in 19.7(d) and 19.7e (4).
+
+### 20.4 Ablation ladder (all arms on the same 9000-9099 episodes and modes)
+| # | Arm | Content | Source |
+|---|---|---|---|
+| 1 | UB-H-prio | per-cycle bound (reference, not deployable) | existing, `eval/upper_bound.py` |
+| 2 | M2 = DecOppPacedPrio | (m, k, s) = (2, 3, 2) | existing |
+| 3 | MAPPO | no shield, no slow loop | `results/e2_runs_2026-12-01/mappo_v3_3_seed{0,1,2}/final.pt` (20 000 episodes, MLP) |
+| 4 | PD-ES-MAPPO | E-11 (alpha_max 2.5) + E-12, no slow loop | `results/e2_runs_2026-12-01/fast_loop_v3_3_seed{0,1,2}/final.pt` |
+| 5 | M2 + M3' | residual, hard shield E-24 | new training (not approved yet) |
+| 6 | M2 + M3' + M4'-Rule | arm 5 + hybrid trigger + Rule directive | arm 5 weights, no extra training |
+| X1 (optional, proposed) | M2 + M4'-Rule | M4' without M3' (isolates M4') | no training |
+| X2 (optional, proposed) | M2 + M3' + M4'-LocalLLM | arm 5 + LocalLLM branch | no training; own approval |
+Arms 3 and 4 are the F-21/F-23 checkpoints (no retraining). X1 and X2 are descriptive and are not part of the HUMAN's mandatory ladder; the HUMAN decided (O-28) to run both on 9000-9099 as a separate descriptive block, apart from the six arms of the hypothesis tests; X2 is still subject to the 20.6 (g) approval before its run.
+
+### 20.5 Guardrails and safety (G-E4 carried over)
+G-E4 (E-24, E-30): in every slot of every run, for every sensor, the estimated energy of the executed action is <= `e_cap(E, R, alpha_S)` with `alpha_S = 6.0` (A-72) and <= `E`; no non-Emergency offload on a reserved subcarrier; `gamma_Emg` of an applied directive in [1.0, 2.0]. Any violation makes the arm "unsafe" and the result is reported as such, as in 19.7. G-E4 is a gate, not a statistic.
+
+### 20.6 Order of work (the HUMAN approves each step)
+(a) Registration (this section) and failing tests (`tests/test_residual_m2_m3_m4.py`): done by this preparation. (b) Implementation, test-first, no training; the 1 178 existing tests stay green. (c) Phase T: M3' training on Colab (3 training seeds), HUMAN approval and launch. (d) Validation 2000-2099: checkpoint choice, M4' constants, trigger thresholds per checkpoint (nominal only; no OOD, no S5, no test data). (e) Freeze: tag `r1-frozen`, record with sha256 of code, checkpoints, thresholds, constants, prompts. (f) Phase 1 on 9000-9099: arms 1-6 and X1 (no network). (g) Phase 2 (optional): X2 with the LocalLLM, own approval. Infrastructure rule for X2 (19.7c style): calls that time out, return invalid JSON or fail to run, divided by calls made; "not measured" if > 0.5, as 19.7c. A crash or manual stop voids the opening of 9000-9099. No LLM is on the path of H-R1 or H-R2.
+
+### 20.7 Decisions (HUMAN, 2026-12-03; formerly open questions O-27 to O-31)
+- **O-27 (accepted):** guardrail (iv) of H-R2: WS(M2 + M3' + M4') >= WS(M2 + M3') - 1.0 pp, nominal and pooled OOD.
+- **O-28 (accepted):** X1 (M2 + M4'-Rule) and X2 (M2 + M3' + M4'-LocalLLM) are run on 9000-9099 as a descriptive block, reported apart from the six arms of H-R1 and H-R2.
+- **O-29 (accepted):** X2 uses `timeout_slots = 2`. The model call is asynchronous: while a decision is pending, the directive in force (or the default) stays in force; a decision answered within L slots (`ceil(latency_s / 1 s)`) takes effect at `t + L`; an answer later than 2 slots is discarded and the M4'-Rule directive for the same summary takes effect at `t + 2` (source `fallback_rule`). Invalid JSON or an invalid schema also falls back to M4'-Rule at `t + L`. M4'-Rule itself has latency 0.
+- **O-30 (accepted):** no second dual variable. E-12(a) unchanged: `eta_lambda = 0.003`, `delta = 0.1`.
+- **O-31 (accepted):** M3' = GRU actor (A-56 form) with a 3-dimensional zero-initialised head, A-56 critic with 5 ensemble heads, 3 training seeds x 50 000 episodes on Colab (checkpoint every 500 episodes to Google Drive, `--resume`).
+
+### 20.8 Assumptions (to be copied into Section 6)
+| ID | Item | Value |
+|---|---|---|
+| A-72 | Hard shield multiple | `alpha_S = 6.0 = 2 k` (E-24). The E-11 value 2.5 is not used in this direction because M2's own Emergency allowance is `3 E / R > 2.5 E / R`: the shield would change M2 and break the identity. |
+| A-73 | Residual bounds | `delta_m = 0.5`, `delta_k = ln 1.5`, `delta_b = 1.0`, `m_min = 1.0` (E-25). Fixed, not tuned. |
+| A-74 | Actor head | raw output `a = tanh(mu)`, `mu` from a zero-initialised last layer; training exploration Gaussian with initial std 0.1 on `mu`; evaluation uses `mu` (E-26). |
+| A-75 | Dual | E-12(a) unchanged: `eta_lambda = 0.003`, `delta = 0.1`, `beta_deplete = 0`, `lambda_0 = 0`, one shared `lambda` as in the D2-frozen code (`PDESMAPPO`: the dual step uses the mean overspend over sensors and slots, one step per cycle); a per-sensor `lambda_i` is not implemented (correction of the text of E-27, found at implementation). |
+| A-76 | Directive v2 | fields `gamma_emg`, `reserved_subcarriers`, `ttl_slots`, `source`; no `alpha_cap`, no `class_first`; `gamma_max = 2.0` (E-28). |
+| A-77 | Emergency on reserved subcarriers | when `r > 0` reserved indices exist, Emergency offloads use `reserved[n mod r]` (E-29, R6'). |
+| A-78 | M4'-Rule | `gamma_Emg in {1.25, 1.5, 2.0}` x `r in {0, 1}` x `ttl in {3, 5}` (12 configurations), selected on validation 2000-2099 only: among configurations with mean WS >= WS(M2 + M3') - 1.0 pp, the highest Emergency success; if none, the highest WS (E-30). |
+| A-79 | LocalLLM | Qwen2.5-3B-Instruct or Qwen2.5-7B-Instruct, 4-bit, temperature 0, `max_new_tokens = 64`, JSON only; model name, quantisation and file sha256 in the frozen record (E-30). |
