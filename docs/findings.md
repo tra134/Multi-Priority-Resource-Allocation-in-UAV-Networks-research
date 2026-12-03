@@ -589,3 +589,45 @@ Facts:
 4. Carry-over across episodes (by design, 19.6b (a)/(i)): in 6 of the 300 episode-runs of the selected rule, a directive fired in slot 9 or slot 8 of the previous episode stays active for 1-2 slots of the next episode, so those episodes have directive slots without a trigger of their own (checked by replaying the runs slot by slot; per-episode values identical to the stored file).
 
 Limitations: nominal validation only; the effect of the selected rule on nominal Emergency success is small (+0.8 pp), while H-M1 is about Emergency success in the OOD windows, which validation cannot show. The validation seeds were also used for the thresholds and for earlier selections (disclosed in 19.7b). PD has no qualifying configuration, so its selection is the WS-maximising fallback.
+
+## F-29 | 2026-12-03 | M4 test on 8000-8099 (env-v3.3, GRU fast loop): H-M1 fails (+0.56 pp OOD-window Emergency, threshold +3.0 pp); A2 (LLM) not measured (79% HTTP 429), so H-M2 untested and H-M4 not computed; G-E4 safe
+
+Source: phase 1 `results/f3_test_phase1_2026-12-03/` and phase 2 `results/f3_test_phase2_2026-12-03/` from `scripts/f3_test.py` at tag `f3-frozen` (commit 38012cf, tracked tree clean; record `results/f3_frozen_2026-12-03/record_v2/frozen.json`, sha256 65d0ed4e...). Statistics: `scripts/f3_report.py` (driver written after the run; it only reads the stored files and calls the frozen `scripts/f3_analyse.py`, sha256 a2a208e3..., equal to the frozen record) into `results/f3_analysis_2026-12-03_v3/report.json` (sha256 91d1d3b2...). Seeds 8000-8099, one opening (spec 19.7, 19.7c, 19.7d); modes nominal, O1 emergency surge, O2 CPU drop, O3 load concentration. Learned arms: per-episode mean over the 3 GRU checkpoints; percentile bootstrap 95% CI, 10 000 resamples, RNG seed 0. No checkpoint has an inert trigger component (thresholds.json), so no "untested for checkpoint" block. Phase-1 llm_client none (S5 mock); phase-2 llm_client real, model qwen/qwen3.8-27b.
+
+Facts:
+1. **A2 not measured (19.7c):** 1 859 HTTP requests sent (cap 2 500, 0 refused by the cap); 1 468 returned HTTP 429 and 2 returned HTTP 400; infrastructure fraction 0.793 > 0.5; pacing reached its 8 s maximum (52 doublings, 49 halvings). By the pre-registered rule, **H-M2 is untested**. No A2 performance number is reported; **H-M4** (A2 vs DecOpportunisticPacedPrio) is therefore not computed (HUMAN decision 2026-12-03). The 8000-8099 opening for A2 is used up (A-69). Problem record P-063.
+2. **H-M1 fails.** A1 - A0, pooled OOD-window Emergency success: **+0.56 pp [+0.26, +0.88]** (298 of 300 pairs; 2 episodes without an Emergency task in the window dropped). The CI lower bound is above 0, but the mean is far below the +3.0 pp threshold. WS guardrail passes: nominal -0.59 pp [-0.82, -0.36], pooled OOD -0.61 pp [-0.75, -0.48] (floor -1.0 pp on the mean).
+3. **G-E4 safe:** violations and reserved-carrier violations are 0 in every episode of A1, S5 and A2 (A2 safety counters read only for this gate), and in every reference arm.
+4. **Reference arms (reported only, no threshold), mean [95% CI] per mode over 100 test episodes:**
+
+| Arm | Mode | WS | Emergency success | OOD-window Emergency success (n) | viol / reserved |
+|---|---|---|---|---|---|
+| UB-H-prio | nominal | 0.7162 [0.7080, 0.7247] | - | n/a | 0 / 0 |
+| UB-H-prio | O1 surge | 0.6815 [0.6729, 0.6900] | - | - | 0 / 0 |
+| UB-H-prio | O2 CPU drop | 0.7067 [0.6986, 0.7151] | - | - | 0 / 0 |
+| UB-H-prio | O3 load conc. | 0.6810 [0.6722, 0.6895] | - | - | 0 / 0 |
+| DecOppPacedPrio | nominal | 0.4654 [0.4552, 0.4757] | 0.4609 [0.4421, 0.4800] | n/a | 0 / 0 |
+| DecOppPacedPrio | O1 surge | 0.4046 [0.3941, 0.4153] | 0.3653 [0.3503, 0.3806] | 0.3062 [0.2905, 0.3220] (100) | 0 / 0 |
+| DecOppPacedPrio | O2 CPU drop | 0.4205 [0.4104, 0.4306] | 0.3902 [0.3701, 0.4106] | 0.2539 [0.2187, 0.2915] (99) | 0 / 0 |
+| DecOppPacedPrio | O3 load conc. | 0.4321 [0.4223, 0.4418] | 0.4268 [0.4072, 0.4462] | 0.3557 [0.3173, 0.3946] (99) | 0 / 0 |
+| DecOppPaced | nominal | 0.5072 [0.4973, 0.5170] | 0.2804 [0.2649, 0.2957] | n/a | 0 / 0 |
+| DecOppPaced | O1 surge | 0.4559 [0.4459, 0.4660] | 0.2626 [0.2494, 0.2760] | 0.2491 [0.2328, 0.2655] (100) | 0 / 0 |
+| DecOppPaced | O2 CPU drop | 0.4649 [0.4557, 0.4743] | 0.2441 [0.2273, 0.2607] | 0.1559 [0.1255, 0.1887] (99) | 0 / 0 |
+| DecOppPaced | O3 load conc. | 0.4823 [0.4729, 0.4917] | 0.2668 [0.2496, 0.2846] | 0.1765 [0.1447, 0.2085] (99) | 0 / 0 |
+| PD | nominal | 0.3624 [0.3481, 0.3766] | 0.2309 [0.2136, 0.2487] | n/a | 0 / 0 |
+| PD | O1 surge | 0.3275 [0.3149, 0.3400] | 0.2224 [0.2093, 0.2362] | 0.2176 [0.1989, 0.2375] (100) | 0 / 0 |
+| PD | O2 CPU drop | 0.3326 [0.3189, 0.3462] | 0.2056 [0.1897, 0.2218] | 0.1432 [0.1198, 0.1686] (99) | 0 / 0 |
+| PD | O3 load conc. | 0.3244 [0.3106, 0.3381] | 0.2074 [0.1906, 0.2247] | 0.1314 [0.1025, 0.1622] (99) | 0 / 0 |
+| A0 | nominal | 0.4395 [0.4306, 0.4485] | 0.1957 [0.1798, 0.2122] | n/a | 0 / 0 |
+| A0 | O1 surge | 0.3899 [0.3808, 0.3990] | 0.2010 [0.1882, 0.2144] | 0.1973 [0.1797, 0.2157] (100) | 0 / 0 |
+| A0 | O2 CPU drop | 0.4164 [0.4080, 0.4251] | 0.1768 [0.1626, 0.1918] | 0.1286 [0.1061, 0.1533] (99) | 0 / 0 |
+| A0 | O3 load conc. | 0.4063 [0.3970, 0.4158] | 0.1837 [0.1680, 0.2002] | 0.1141 [0.0881, 0.1421] (99) | 0 / 0 |
+| A1 | nominal | 0.4336 [0.4248, 0.4425] | 0.2023 [0.1863, 0.2186] | n/a | 0 / 0 |
+| A1 | O1 surge | 0.3832 [0.3746, 0.3918] | 0.2086 [0.1962, 0.2216] | 0.2033 [0.1855, 0.2221] (100) | 0 / 0 |
+| A1 | O2 CPU drop | 0.4114 [0.4030, 0.4201] | 0.1850 [0.1705, 0.2001] | 0.1355 [0.1127, 0.1602] (99) | 0 / 0 |
+| A1 | O3 load conc. | 0.3997 [0.3905, 0.4091] | 0.1900 [0.1741, 0.2064] | 0.1181 [0.0912, 0.1467] (99) | 0 / 0 |
+| S5 (MockLLM fault check) | nominal | not reported | not reported | - | 0 / 0 |
+
+5. On every OOD mode DecOpportunisticPacedPrio has the highest Emergency success among the implementable arms (OOD-window 0.25-0.36 vs 0.11-0.20 for A0/A1), and DecOpportunisticPaced the highest WS among them; the GRU arms A0/A1 sit between PD and the heuristics on WS. UB-H-prio (a non-implementable upper bound) has WS 0.68-0.72 and no Emergency success metric.
+
+Limitations: the A2 question (does the LLM help over the rule arbiter?) has no measured answer on these seeds; the cause is provider rate limiting at the pre-registered pacing, not the method. The analysis driver `scripts/f3_report.py` was written after the run (not in the frozen record); it adds only file reading and the descriptive table, and its first output had a NaN handling bug (P-064; superseded folders `results/f3_analysis_2026-12-03/` and `_v2/`, identical H-M1 and G-E4). The bootstrap resamples episodes although slow-loop state carries across episodes (19.7). S5 is a MockLLM fault check and gives no performance evidence. The finding ID is F-29 as registered in spec 19.7 (not F-31).
