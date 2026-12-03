@@ -1167,7 +1167,7 @@ G-E4 (E-24, E-30): in every slot of every run, for every sensor, the estimated e
 ### 20.8 Assumptions (to be copied into Section 6)
 | ID | Item | Value |
 |---|---|---|
-| A-72 | Hard shield multiple | `alpha_S = 6.0 = 2 k` (E-24). The E-11 value 2.5 is not used in this direction because M2's own Emergency allowance is `3 E / R > 2.5 E / R`: the shield would change M2 and break the identity. |
+| A-72 | Hard shield multiple | `alpha_S = 6.0 = 2 k` (E-24). The E-11 value 2.5 is not used in this direction because M2's own Emergency allowance is `3 E / R > 2.5 E / R`: the shield would change M2 and break the identity. Edge case found at review: for `R <= 2` M2 can choose local computing with `e_loc > E` (its allowance `k_c E / R` exceeds `E`); the cap `min(E, alpha_S E / R) = E` then defers it. The task fails either way; the identity of the actions holds except in that case (0 of 6 400 slots in the smoke run). |
 | A-73 | Residual bounds | `delta_m = 0.5`, `delta_k = ln 1.5`, `delta_b = 1.0`, `m_min = 1.0` (E-25). Fixed, not tuned. |
 | A-74 | Actor head | raw output `a = tanh(mu)`, `mu` from a zero-initialised last layer; training exploration Gaussian with initial std 0.1 on `mu`; evaluation uses `mu` (E-26). |
 | A-75 | Dual | E-12(a) unchanged: `eta_lambda = 0.003`, `delta = 0.1`, `beta_deplete = 0`, `lambda_0 = 0`, one shared `lambda` as in the D2-frozen code (`PDESMAPPO`: the dual step uses the mean overspend over sensors and slots, one step per cycle); a per-sensor `lambda_i` is not implemented (correction of the text of E-27, found at implementation). |

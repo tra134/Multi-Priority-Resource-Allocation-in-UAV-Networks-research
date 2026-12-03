@@ -2,12 +2,12 @@
 
 maddpg / mappo: the reproduction learners (spec Section 10). es_fixed / es_adaptive / pd_es: PD-ES-MAPPO ablation
 variants 2-4 (spec 17.3, 17.5), configured by the training-config section `pdes`. fast_loop: the env-v3.3 fast loop
-(variant 2 of spec 18.3, 18.8), section `fast`.
+(variant 2 of spec 18.3, 18.8), section `fast`. res_gru: M3' PD-Res-MAPPO (spec 20), section `res_gru`.
 """
 
 from __future__ import annotations
 
-ALGOS = ("maddpg", "mappo", "es_fixed", "es_adaptive", "pd_es", "fast_loop", "fast_loop_gru")
+ALGOS = ("maddpg", "mappo", "es_fixed", "es_adaptive", "pd_es", "fast_loop", "fast_loop_gru", "res_gru")
 
 
 def config_section(algo: str) -> str:
@@ -18,6 +18,8 @@ def config_section(algo: str) -> str:
         return "fast"
     if algo == "fast_loop_gru":
         return "fast_gru"
+    if algo == "res_gru":
+        return "res_gru"  # M3' (spec 20): configs/train_residual.yaml
     return "pdes" if algo in ("es_fixed", "es_adaptive", "pd_es") else algo
 
 
@@ -44,6 +46,12 @@ def make_learner(algo: str, env, train_cfg: dict, fos: bool, seed: int):
         from uavmec.agents.recurrent import FastLoopGRU
 
         learner = FastLoopGRU(*args)
+        learner.bind_env(env)
+        return learner
+    if algo == "res_gru":
+        from uavmec.agents.pd_res import PDResMAPPO
+
+        learner = PDResMAPPO(*args)
         learner.bind_env(env)
         return learner
     from uavmec.agents.pd_es import PDESMAPPO
