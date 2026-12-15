@@ -1246,3 +1246,51 @@ G-E4 (E-24, E-30): in every slot of every run, for every sensor, the estimated e
 | A-92 | Lyapunov baseline | Per sensor `Z(0) = 0`, `Z(t+1) = max(Z(t) + e(t)/E0 - 1/H, 0)`, with e(t) the energy really spent, E0 the episode budget, H = 10. Each slot takes the feasible action among skip, local and offload that maximises `V w_c 1[deadline met] - Z e/E0` (ties: lower energy). UAV choice, feasibility arithmetic, margin 2.0 and information as M2. Z(0) = 0 makes the first slot greedy; kept as in the textbook form (R-29, R-30). V grid: {0.001, 0.003, 0.01, 0.03, 0.1, 0.3}, fixed from the energy scale only, without looking at any success rate: on seeds 1000-1099 the value at which serving and skipping tie, `Z e / (E0 w_c)`, has 1%, 50% and 99% quantiles 0.00035, 0.015 and 0.079 and maximum 0.147, and since `Z e / E0 <= 1/4` every V > 0.25 is the same greedy policy. Known weakness, stated before the run: because Z returns to 0 after about one skipped slot, V changes the behaviour little (share of sensor-slots served 0.47 to 0.57 from V = 1e-6 to greedy), and the rule neither adapts to the remaining battery nor knows that energy left at the end is worthless. It is the textbook form, not a tuned competitor; no fix is added. One instance per environment. `src/uavmec/baselines/lyapunov.py`. |
 | A-93 | M3' ablation variants | (a) `a = u` instead of `tanh(u)`, with numerical guards only (non-finite to 0, abs(a) <= 1e6, pacing exponent within +-30) and the margin floor of A-73; (b) as (a), and the final projection E-24 is skipped while M2's own allowance and battery tests stay; (c) the named components of `(Delta_m, Delta_k, Delta_b)` are set to 0. All other constants as A-73 to A-75. In training under a mask only the active components enter the log-probability and the entropy (not used here: (c) is evaluated without training). `src/uavmec/agents/res_ablation.py`. |
 | A-94 | Scaling with N (S-G5, not approved) | As F1 (19.2): `uav_compute_hz` = 3037877644.5754967 N / 8, per-sensor energy budget unchanged (eta = 0.05), K = 2, M = 4. |
+
+### 20.11 Confirmation of the unbounded residual on unused seeds (registered 2026-12-16, approved by the HUMAN before any run)
+
+**Why.** F-40 (validation 2000-2099): the variant of M3' trained without the bound on the residual exceeds M3' by 2.28 pp nominal WS [1.83, 2.75]. It was trained as an ablation and noticed on the validation seeds, so it needs one confirmation on seeds that no training, selection or analysis has used. The run on 9000-9099 registered in 20.10 (S-G1 and S-G3) is postponed by the HUMAN (2026-12-16); its arms are included here, on unused seeds.
+
+**Main method: M2 + M3'-U (A-95).** M2, the residual actor without the bound, and the hard shield E-24 as the last step. No slow loop.
+- *Weights.* The three stored checkpoints `results/r1_ext_train_2026-12-15/unbounded_seed{0,1,2}/final.pt` are used as they are: no further training, no fine-tuning, no checkpoint selection.
+- *Only difference to M3'.* `a = u` in place of `a = tanh(u)` clipped to [-1, 1] (A-93 (a)); numerical guards only. Network, observation, reward, dual variable, PPO constants, 50 000 episodes and training seeds 0-2 are those of M3'.
+- *The bound was absent in training as well.* M3'-U and M3' therefore have different weights. Removing the bound from the stored M3' weights at evaluation would be another policy: it has never been evaluated, F-40 says nothing about it, and it is not an arm of this registration.
+- *Shield.* Kept as the final safety layer, alpha_S = 6 (A-72). Expected number of actions changed: 0 in the nominal mode, as on validation (0 of 96 000 over four modes). The count is reported per mode and checkpoint. A count above 0 is reported and is not by itself a failure; an energy violation is (gate below). The paper describes the shield as a guard and not as a source of the gain.
+
+**Seeds (A-96): 9100-9199, 100 episodes per mode, opened once.** The range 10000-10099 proposed first cannot be used: training resets the environment with seed `10000 + 1 000 000 x training_seed + episode`, so 10000-10099 are the first 100 training episodes of every learned checkpoint with training seed 0 (M3', M3'-U, MAPPO-GRU and PD-ES-MAPPO-GRU). The training ranges are 10000-59999, 1010000-1059999 and 2010000-2059999. 9100-9199 lies outside them, outside calibration (1000-1099), validation (2000-2099) and the opened or closed ranges (5000-8099, 9000-9099). It does not occur in any seed column or seed field of the stored csv and json results, and the number 9100 occurs in the code only in tests, as a seed that must be refused or as synthetic data. Checked again on 2026-12-16 at the HUMAN's request, including seed ranges in manifests (198 csv and 864 json files, 0 hits; `results/r1u_seedcheck_2026-12-16/`): no validation, tuning, calibration or test step used it.
+
+**Main comparison table: seven arms, the same 100 episodes in each mode (nominal, O1, O2, O3).**
+| # | Arm | Checkpoints |
+|---|---|---|
+| 1 | M2 = `DecOppPacedPrio(2, 3, 2)` | none |
+| 2 | M2 + M3' (bounded, former main method) | `results/r1_m3_train_2026-12-14/seed{0,1,2}` |
+| 3 | **M2 + M3'-U (unbounded, main method)** | `results/r1_ext_train_2026-12-15/unbounded_seed{0,1,2}` |
+| 4 | DecOppPaced = `DecOpportunisticPaced(2, 2)` | none |
+| 5 | Lyapunov, V = 0.01 (F-38) | none |
+| 6 | MAPPO-GRU (A-89) | `results/r1_ext_train_2026-12-15/mappo_gru_seed{0,1,2}` |
+| 7 | PD-ES-MAPPO-GRU | `results/f2_runs_2026-12-02/fast_loop_gru_seed{0,1,2}` |
+All rows are reported whatever the outcome. MAPPO-GRU has not been evaluated on any validation or test seed by the analysis scripts; its training-time validation log exists.
+
+**Hypotheses (A-97), nominal mode, tested in this fixed order; a hypothesis is claimed only if all before it pass, so no further multiplicity correction is used.**
+*Emergency condition of H-U1 and H-U2 (HUMAN, 2026-12-16):* it uses the mean paired difference only, `mean_diff >= -1.0 pp` (tolerance 1e-9, A-71); its confidence interval is reported and is not a pass condition.
+- **H-U1 (against M2).** PASS iff WS(3) - WS(1) >= +2.5 pp with CI lower bound > 0, and Emergency(3) - Emergency(1) >= -1.0 pp (mean). Same rule as H-R1. Validation: +6.48 and +2.65 pp.
+- **H-U2 (against the bounded M3').** PASS iff WS(3) - WS(2) >= +1.0 pp with CI lower bound > 0, and Emergency(3) - Emergency(2) >= -1.0 pp (mean). Validation: +2.28 and +1.51 pp.
+- **H-U3 (against the class-blind rule).** PASS iff WS(3) - WS(4) has CI lower bound > 0, and Emergency(3) - Emergency(4) has CI lower bound > 0. Validation: +1.56 [+0.83, +2.30] and +20.1 [+18.3, +22.0] pp.
+- **Safety gate.** Zero energy-cap, battery and reserved-subcarrier violations in every slot of arms 2 and 3 in all modes; otherwise the arm is reported as unsafe and no hypothesis is claimed.
+
+*Consequences fixed now.* H-U1 and H-U2 pass: M2 + M3'-U is the main method of the paper and M3' is reported as its bounded version. H-U1 or H-U2 fails: M3' stays the main method and F-40 is reported as not confirmed. H-U3 fails: no claim of a higher WS than DecOppPaced is made. No second run, no other variant and no change of threshold after the opening.
+
+**Descriptive, no threshold.** Arm 3 minus each other arm in nominal WS, nominal Emergency, pooled OOD WS, pooled OOD Emergency and OOD-window Emergency (30 differences, the number stated with the results); per-checkpoint means; shield counts. The statement "the advantage is not explained by a recurrent network or a longer training" is made only if the CI lower bounds of nominal WS and nominal Emergency are > 0 against both arms 6 and 7 (rule of S-G1).
+
+**Statistics.** Mean over the three checkpoints per episode, paired by seed, percentile bootstrap 95%, 10 000 resamples, RNG seed 0, tolerance 1e-9 (A-71). Pooled OOD = 300 (mode, seed) pairs, as 19.7; intervals that resample whole seeds are reported beside them. The bootstrap covers episodes, not training seeds (n = 3): a stated limitation.
+
+**Execution lock (A-98).** Every process runs on the efficiency cores only (`taskset -c 12-19`), niced, one thread each, 4 worker processes. The guard reads the package temperature every second, pauses all workers at 75 C and resumes them at 65 C; it also pauses at 10% battery without mains and stops the run below 300 MB of free RAM. Mains power is required at the start, and the HUMAN closes Chrome. A full dry run on validation 2000-2099 with the same launcher must first stay at or below 85 C; if not, the number of workers is reduced to 2 and the dry run repeated, before the freeze. The target is below 90 C. It cannot be guaranteed by this setup, because other programs also heat the CPU: on 2026-12-15 the package reached 95 C while all our workers were paused. The maximum is logged and reported. Pausing and the number of workers do not change any result; a stop for low RAM voids the run like a crash.
+
+**Order.** (i) HUMAN approval of this text (given 2026-12-16 for steps (i) to (iv)), commit; (ii) new script from `r1_ext_test.py` (which is not used on 9000-9099) with tests first and an independent review; (iii) dry run on 2000-2099, which must reproduce the stored rows of arms 1 to 5 exactly, and those of arm 7 in the stored fields; the rows of arm 6 are written to a file that is not inspected before the opening; (iv) freeze: record with sha256 of code, configuration and all 12 checkpoints, tag `r1u-frozen`, clean tree; (v) HUMAN approval of the opening; (vi) one run on 9100-9199 with a once-only marker, where any crash voids the run; (vii) analysis by the registered script and recomputation by a checker written before the opening; (viii) findings and report. No LLM and no training.
+
+| ID | Item | Value |
+|---|---|---|
+| A-95 | Main method M3'-U | A-93 (a) trained without the bound, with the shield; stored checkpoints, no further training. |
+| A-96 | Seeds of the confirmation | 9100-9199, opened once; 10000-10099 refused because they are training episodes. |
+| A-97 | Hypotheses and thresholds | H-U1 to H-U3 in fixed order, safety gate, consequences as above. |
+| A-98 | Execution lock | Cores 12-19, 4 workers of one thread, pause at 75 C, resume at 65 C. No effect on results. |
