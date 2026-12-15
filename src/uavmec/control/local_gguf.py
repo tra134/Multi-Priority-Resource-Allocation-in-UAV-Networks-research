@@ -16,14 +16,31 @@ MAX_NEW_TOKENS = 64
 
 class LocalGGUFClient:
     def __init__(self, model_path=None, llama=None, max_new_tokens: int = MAX_NEW_TOKENS, n_threads: int = 4,
-                 n_ctx: int = 2048, clock=time.perf_counter):
+                 n_ctx: int = 2048, clock=time.perf_counter, n_gpu_layers: int = 0):
         if llama is None:
             if model_path is None:
                 raise ValueError("need model_path or an injected llama backend")
             from llama_cpp import Llama
 
-            llama = Llama(model_path=str(model_path), n_ctx=int(n_ctx), n_threads=int(n_threads), seed=0, verbose=False)
+            llama = Llama(model_path=str(model_path), n_ctx=int(n_ctx), n_threads=int(n_threads),
+                          n_gpu_layers=int(n_gpu_layers), seed=0, verbose=False)
+        # A-85: n_gpu_layers 0 = CPU (A-83, unchanged), -1 = all layers on the GPU. No sync hook: llama.cpp calls are synchronous.
+        self.n_gpu_layers = int(n_gpu_layers)
         self.llama, self.max_new_tokens, self._clock, self.log = llama, int(max_new_tokens), clock, []
+
+    def info(self) -> dict:
+        """Backend facts for the run manifest (best effort, never guessed)."""
+        import sys
+
+        ver = getattr(sys.modules.get("llama_cpp"), "__version__", None)  # the module actually loaded
+        if ver is None:
+            try:
+                import importlib.metadata as md
+
+                ver = md.version("llama-cpp-python")
+            except Exception:  # noqa: BLE001
+                ver = None
+        return {"n_gpu_layers": self.n_gpu_layers, "llama_cpp_version": ver}
 
     def complete(self, prompt: str):
         reset = getattr(self.llama, "reset", None)

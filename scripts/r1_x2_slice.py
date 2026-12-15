@@ -203,8 +203,9 @@ def trigger_stats(df, records) -> dict:
             "fraction_ok": causes.count("ok") / n_trig if n_trig else None, "n_fallbacks": int(x["n_fallbacks"].sum())}
 
 
-def summarise(df, records) -> dict:
-    out = {"label": LABEL, "A_id": A_ID, "calls_all": call_stats(records), "x2_triggers": trigger_stats(df, records),
+def summarise(df, records, assumption_ids=None) -> dict:
+    ids = list(assumption_ids or [A_ID])
+    out = {"label": LABEL, "A_id": "+".join(ids), "A_ids": ids, "calls_all": call_stats(records), "x2_triggers": trigger_stats(df, records),
            "calls_by_mode": {m: call_stats([r for r in records if r.get("mode") == m]) for m in sorted(df["mode"].unique())},
            "window_diffs": window_diffs(df), "arms": {}}
     for (arm, mode), g in df.groupby(["arm", "mode"]):
@@ -281,11 +282,12 @@ def run_slice(out_dir, seeds, modes=MODES, client=None, client_kind="real_local"
     idx = _preflight(thresholds, selection, frozen, root, checkpoints)
     import torch
 
-    manifest = {"label": LABEL, "A_id": A_ID, "llm_client": client_kind, "git_commit": _git(["rev-parse", "HEAD"]).strip(),
+    ids = list(assumption_ids or [A_ID])  # label comes from the ids actually used (TE-201)
+    manifest = {"label": LABEL, "A_id": "+".join(ids), "A_ids": ids, "llm_client": client_kind, "git_commit": _git(["rev-parse", "HEAD"]).strip(),
                 "git_status_porcelain": _git(["status", "--porcelain"]).splitlines(), "seeds": seeds, "modes": modes,
                 "arms": [ARM5, ARM6, X1, X2], "checkpoints": list(checkpoints), "config_index": idx,
                 "ttl_hint": CONFIG9[2] if ttl_hint is None else int(ttl_hint),
-                "assumption_ids": list(assumption_ids or [A_ID]), "gamma_r_ttl": list(CONFIG9), "timeout_slots": 2, "decoding": "greedy, temperature 0",
+                "assumption_ids": ids, "gamma_r_ttl": list(CONFIG9), "timeout_slots": 2, "decoding": "greedy, temperature 0",
                 "max_new_tokens": 64, "thresholds_sha256": _sha(thresholds), "selection_sha256": _sha(selection),
                 "frozen_record": str(frozen), "script_sha256": _sha(Path(__file__).resolve()),
                 "versions": {"python": sys.version.split()[0], "torch": torch.__version__, "numpy": np.__version__},
@@ -314,7 +316,7 @@ def run_slice(out_dir, seeds, modes=MODES, client=None, client_kind="real_local"
                 pd.DataFrame(rows, columns=list(COLUMNS)).to_csv(out_dir / "per_episode.csv", index=False)
         df = pd.DataFrame(rows, columns=list(COLUMNS))
         df.to_csv(out_dir / "per_episode.csv", index=False)
-        (out_dir / "summary.json").write_text(json.dumps(summarise(df, records), indent=2))
+        (out_dir / "summary.json").write_text(json.dumps(summarise(df, records, ids), indent=2))
     except Exception:  # noqa: BLE001 (recorded, not hidden)
         (out_dir / "errors.txt").write_text(traceback.format_exc())
         manifest["finished"] = datetime.now(UTC).isoformat()

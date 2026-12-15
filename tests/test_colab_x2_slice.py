@@ -193,3 +193,124 @@ def test_mock_run_end_to_end(cx, tmp_path):
     s = json.loads((out / "summary.json").read_text())
     assert "x2_triggers" in s and s["label"] == "dev sanity check, not evidence"
     assert (drive / out.name / "manifest.json").is_file()  # mirrored
+
+
+# ------------------------------------------------------------------------------------------------ gguf_cuda backend (A-85)
+def _fake_llama_cpp(monkeypatch, offload=True):
+    import types
+
+    seen = {}
+
+    class Llama:
+        def __init__(self, **kw):
+            seen.update(kw)
+
+        def reset(self):
+            pass
+
+    mod = types.ModuleType("llama_cpp")
+    mod.Llama, mod.__version__ = Llama, "9.9.9"
+    mod.llama_supports_gpu_offload = lambda: offload
+    monkeypatch.setitem(sys.modules, "llama_cpp", mod)
+    return seen
+
+
+def _fake_gguf(cx, monkeypatch, tmp_path, good=True):
+    p = tmp_path / "m.gguf"
+    p.write_bytes(b"fake gguf bytes")
+    import hashlib
+
+    if good:
+        monkeypatch.setattr(cx, "GGUF_SHA256", hashlib.sha256(b"fake gguf bytes").hexdigest())
+    return p
+
+
+def test_backend_default_is_nf4_and_ids_unchanged(cx):
+    a = cx.parse_args(["--out", "o", "--drive-dir", "d"])
+    assert a.backend == "nf4" and cx.A_IDS == ["A-79", "A-84"]
+    assert cx.A_IDS_GGUF == ["A-84", "A-85"]
+
+
+def test_gguf_cuda_requires_gguf_path(cx):
+    with pytest.raises(SystemExit):
+        cx.parse_args(["--out", "o", "--drive-dir", "d", "--backend", "gguf_cuda"])
+    a = cx.parse_args(["--out", "o", "--drive-dir", "d", "--backend", "gguf_cuda", "--gguf-path", "m.gguf"])
+    assert a.backend == "gguf_cuda" and a.gguf_path == "m.gguf"
+    with pytest.raises(SystemExit):
+        cx.parse_args(["--out", "o", "--drive-dir", "d", "--backend", "bogus"])
+
+
+def test_gguf_constants_recorded(cx):
+    assert cx.GGUF_SHA256 == "626b4a6678b86442240e33df819e00132d3ba7dddfe1cdc4fbb18e0a9615c62d"
+    assert cx.GGUF_URL == "https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main/qwen2.5-3b-instruct-q4_k_m.gguf"
+
+
+def test_gguf_sha_mismatch_refused(cx, monkeypatch, tmp_path):
+    _fake_llama_cpp(monkeypatch)
+    p = _fake_gguf(cx, monkeypatch, tmp_path, good=False)
+    with pytest.raises(ValueError, match="sha256"):
+        cx.load_gguf_client(p)
+    with pytest.raises(FileNotFoundError):
+        cx.load_gguf_client(tmp_path / "nope.gguf")
+
+
+def test_gguf_no_gpu_offload_refused(cx, monkeypatch, tmp_path):
+    _fake_llama_cpp(monkeypatch, offload=False)
+    p = _fake_gguf(cx, monkeypatch, tmp_path)
+    with pytest.raises(RuntimeError, match="offload"):
+        cx.load_gguf_client(p)
+
+
+def test_gguf_load_ok_records_info(cx, monkeypatch, tmp_path):
+    seen = _fake_llama_cpp(monkeypatch)
+    p = _fake_gguf(cx, monkeypatch, tmp_path)
+    client, info = cx.load_gguf_client(p)
+    assert seen["n_gpu_layers"] == -1 and seen["n_ctx"] == 2048 and client.max_new_tokens == 64
+    assert info["backend"] == "gguf_cuda" and info["gguf_sha256"] == cx.GGUF_SHA256 and info["gguf_source_url"] == cx.GGUF_URL
+    assert info["n_gpu_layers"] == -1 and info["llama_cpp_version"] == "9.9.9" and info["cuda_offload_active"] is True
+
+
+def test_main_refuses_bad_sha_before_any_output(cx, monkeypatch, tmp_path):
+    _fake_llama_cpp(monkeypatch)
+    p = _fake_gguf(cx, monkeypatch, tmp_path, good=False)
+    out = tmp_path / "o"
+    rc = cx.main(["--out", str(out), "--drive-dir", str(tmp_path / "d"), "--backend", "gguf_cuda", "--gguf-path", str(p),
+                  "--seeds", "2000"])
+    assert rc == 1 and not out.exists()
+
+
+def test_main_refuses_mock_with_gguf_cuda(cx, tmp_path):
+    with pytest.raises(SystemExit):
+        cx.parse_args(["--out", "o", "--drive-dir", "d", "--backend", "gguf_cuda", "--gguf-path", "m", "--mock"])
+
+
+def test_on_time_check_line(cx):
+    assert cx.on_time_check({"x2_triggers": {"fraction_answered_in_time": 0.85}})["passes"] is True
+    assert cx.on_time_check({"x2_triggers": {"fraction_answered_in_time": 0.8}})["passes"] is False  # strict >
+    r = cx.on_time_check({"x2_triggers": {"fraction_answered_in_time": None}})
+    assert r["passes"] is None and "undefined" in r["line"]
+    assert "> 0.8" in cx.on_time_check({"x2_triggers": {"fraction_answered_in_time": 0.1}})["line"]
+
+
+@pytest.mark.skipif(not HAVE, reason="needs M3' checkpoints and thresholds")
+def test_gguf_cuda_end_to_end_with_fake_llama(cx, monkeypatch, tmp_path):
+    seen = _fake_llama_cpp(monkeypatch)
+    import llama_cpp
+
+    good = '{"gamma_emg": 1.5, "reserved_subcarriers": [], "ttl_slots": 3, "source": "llm"}'
+
+    def ccc(self, messages, temperature, max_tokens, **kw):
+        return {"choices": [{"message": {"content": good}}], "usage": {"prompt_tokens": 400, "completion_tokens": 30}}
+
+    llama_cpp.Llama.create_chat_completion = ccc
+    p = _fake_gguf(cx, monkeypatch, tmp_path)
+    out, drive = tmp_path / "o", tmp_path / "drive"
+    rc = cx.main(["--out", str(out), "--drive-dir", str(drive), "--backend", "gguf_cuda", "--gguf-path", str(p),
+                  "--seeds", "2000", "--modes", "O1", "--checkpoints", M3[0]])
+    assert rc == 0 and seen["n_gpu_layers"] == -1
+    m = json.loads((out / "manifest.json").read_text())
+    assert m["assumption_ids"] == m["A_ids"] == ["A-84", "A-85"] and m["llm_client"] == "real_local_gpu_gguf"
+    assert m["backend"] == "gguf_cuda" and m["model"]["gguf_sha256"] == cx.GGUF_SHA256
+    assert m["model"]["cuda_offload_active"] is True and m["model"]["n_gpu_layers"] == -1
+    assert m["ttl_hint"] == 3 and m["warmup"]["n"] == 3
+    assert "on_time_rate" in json.loads((out / "on_time_check.json").read_text())

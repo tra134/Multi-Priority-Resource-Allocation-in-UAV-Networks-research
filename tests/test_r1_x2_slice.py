@@ -196,6 +196,10 @@ def test_mock_run_writes_all_artifacts(xs, tmp_path):
     m = json.loads((out / "manifest.json").read_text())
     assert m["llm_client"] == "mock" and m["label"] == "dev sanity check, not evidence" and m["A_id"] == "A-83"
     assert m["seeds"] == [2000] and m["completed"] is True
+    # label fix (TE-201): A_ids is the list actually used (default GGUF CPU run: ["A-83"]); A_id is its joined string
+    assert m["A_ids"] == m["assumption_ids"] == ["A-83"]
+    sm = json.loads((out / "summary.json").read_text())
+    assert sm["A_ids"] == ["A-83"] and sm["A_id"] == "A-83"
     df = pd.read_csv(out / "per_episode.csv")
     assert set(df["arm"]) == {"M2+M3'", "M2+M3'+M4'-Rule", "X1", "X2"} and len(df) == 4
     for c in ("ws", "success_E", "window_success_E", "window_n_E", "violations", "cap_violations", "reserved_violations",
@@ -204,3 +208,56 @@ def test_mock_run_writes_all_artifacts(xs, tmp_path):
     assert (out / "calls.jsonl").is_file() and (out / "summary.json").is_file()
     with pytest.raises(FileExistsError):
         xs.run_slice(out, [2000], ["O1"], client=MockLocalLLMClient(), client_kind="mock", checkpoints=M3[:1])
+
+
+@pytest.mark.skipif(not HAVE, reason="needs M3' checkpoints and thresholds")
+def test_label_follows_assumption_ids_argument(xs, tmp_path):
+    """summary.json and manifest.json labels come from the assumption_ids argument, not a hard-coded A-83.
+    A_ids is the list; A_id is kept for old readers as the ids joined with '+'."""
+    from uavmec.agents.residual_m2 import MockLocalLLMClient
+
+    out = tmp_path / "o"
+    xs.run_slice(out, [2000], ["O1"], client=MockLocalLLMClient(latency_s=0.5), client_kind="mock",
+                 checkpoints=M3[:1], assumption_ids=["A-84", "A-85"])
+    for f in ("manifest.json", "summary.json"):
+        d = json.loads((out / f).read_text())
+        assert d["A_ids"] == ["A-84", "A-85"] and d["A_id"] == "A-84+A-85", f
+    assert json.loads((out / "manifest.json").read_text())["assumption_ids"] == ["A-84", "A-85"]
+
+
+# ---------------------------------------------------------------------------------------------------- n_gpu_layers (A-85)
+def _fake_llama_cpp(monkeypatch, offload=True):
+    import sys
+    import types
+
+    seen = {}
+
+    class Llama(FakeLlama):
+        def __init__(self, **kw):
+            super().__init__()
+            seen.update(kw)
+
+    mod = types.ModuleType("llama_cpp")
+    mod.Llama, mod.__version__ = Llama, "9.9.9"
+    mod.llama_supports_gpu_offload = lambda: offload
+    monkeypatch.setitem(sys.modules, "llama_cpp", mod)
+    return seen
+
+
+def test_gguf_client_n_gpu_layers_default_zero_and_passed(monkeypatch):
+    from uavmec.control.local_gguf import LocalGGUFClient
+
+    seen = _fake_llama_cpp(monkeypatch)
+    c = LocalGGUFClient(model_path="x.gguf")
+    assert seen["n_gpu_layers"] == 0 and c.n_gpu_layers == 0  # CPU behaviour unchanged
+    c = LocalGGUFClient(model_path="x.gguf", n_gpu_layers=-1)
+    assert seen["n_gpu_layers"] == -1 and c.n_gpu_layers == -1
+    assert c.info()["n_gpu_layers"] == -1 and c.info()["llama_cpp_version"] == "9.9.9"
+    assert not hasattr(c, "sync")  # llama.cpp calls are synchronous: no sync hook (A-85)
+
+
+def test_gguf_client_info_with_injected_llama():
+    from uavmec.control.local_gguf import LocalGGUFClient
+
+    c = LocalGGUFClient(llama=FakeLlama(), n_gpu_layers=-1)
+    assert c.info()["n_gpu_layers"] == -1 and "llama_cpp_version" in c.info()

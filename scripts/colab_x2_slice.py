@@ -9,6 +9,9 @@ statistics. Latency is measured with torch.cuda.synchronize before the clock sta
 explicit option (--ttl-hint, default 3 = the LocalLLMArbiter default; the spec text of A-79/O-29 is silent, A-83 fixed
 5 for the GGUF dev slice only) and is written to the manifest.
 
+Backend --backend gguf_cuda (A-85): llama.cpp built with CUDA, the A-83 GGUF (sha256 verified, CUDA offload required),
+n_gpu_layers -1, n_ctx 2048, greedy, max_new_tokens 64; default nf4 is unchanged.
+
 Local and Drive folders are created first; progress is printed early and flushed; the output folder is mirrored to
 Drive at the end (also after a failure). Required inputs (gitignored results, uploaded to Drive by the HUMAN) are
 copied from --inputs-dir into the repository checkout; see REQUIRED_INPUTS.
@@ -36,6 +39,10 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import r1_x2_slice as rs
 
 A_IDS = ["A-79", "A-84"]  # A-84: ttl_hint 3 and the on-time metrics
+A_IDS_GGUF = ["A-84", "A-85"]  # A-85: llama.cpp CUDA GGUF backend
+GGUF_SHA256 = "626b4a6678b86442240e33df819e00132d3ba7dddfe1cdc4fbb18e0a9615c62d"  # the A-83 file
+GGUF_URL = "https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main/qwen2.5-3b-instruct-q4_k_m.gguf"
+ON_TIME_MIN = 0.8  # pre-registered check (A-85), reported, not a gate that stops the run
 TTL_HINT_DEFAULT = 3  # = LocalLLMArbiter default; the spec is silent on X2's hint (open question for the HUMAN)
 MODEL = "Qwen/Qwen2.5-3B-Instruct"
 WARMUP_N = 3
@@ -55,11 +62,54 @@ def parse_args(argv=None):
     ap.add_argument("--ttl-hint", type=int, default=TTL_HINT_DEFAULT, help="suggested ttl in the prompt (default 3)")
     ap.add_argument("--warmup-n", type=int, default=WARMUP_N)
     ap.add_argument("--model", default=MODEL)
+    ap.add_argument("--backend", choices=("nf4", "gguf_cuda"), default="nf4",
+                    help="nf4 = A-79 bitsandbytes (default); gguf_cuda = A-85 llama.cpp CUDA, Qwen2.5-3B Q4_K_M")
+    ap.add_argument("--gguf-path", default=None, help="GGUF file (required for gguf_cuda; sha256 verified)")
     ap.add_argument("--mock", action="store_true", help="MockLocalLLMClient, no GPU (pipeline check only, never evidence)")
     a = ap.parse_args(argv)
     if a.ttl_hint < 1:
         ap.error("--ttl-hint must be >= 1")
+    if a.backend == "gguf_cuda":
+        if not a.gguf_path:
+            ap.error("--gguf-path is required for --backend gguf_cuda")
+        if a.mock:
+            ap.error("--mock cannot be combined with --backend gguf_cuda")
+    elif a.gguf_path:
+        ap.error("--gguf-path only applies to --backend gguf_cuda")
     return a
+
+
+def load_gguf_client(path, n_gpu_layers=-1):
+    """A-85: verify the GGUF sha256, require CUDA offload (a CPU fallback would void the point), load all layers on the
+    GPU. Returns (client, model_info). Refuses with ValueError / FileNotFoundError / RuntimeError."""
+    path = Path(path)
+    if not path.is_file():
+        raise FileNotFoundError(f"GGUF file not found: {path}")
+    got = _sha(path)
+    if got != GGUF_SHA256:
+        raise ValueError(f"GGUF sha256 mismatch: {got} != {GGUF_SHA256}")
+    import llama_cpp
+
+    if not bool(llama_cpp.llama_supports_gpu_offload()):
+        raise RuntimeError("llama-cpp-python has no GPU offload (not built with CUDA); refusing a CPU fallback")
+    from uavmec.control.local_gguf import LocalGGUFClient
+
+    client = LocalGGUFClient(model_path=path, n_ctx=2048, n_gpu_layers=n_gpu_layers)  # max_new_tokens 64, greedy
+    info = {"name": "Qwen2.5-3B-Instruct", "backend": "gguf_cuda", "quantisation": "GGUF Q4_K_M (llama.cpp)",
+            "gguf_path": str(path), "gguf_sha256": got, "gguf_source_url": GGUF_URL, "n_ctx": 2048,
+            "decoding": "greedy, max_new_tokens 64", "cuda_offload_active": True, **client.info()}
+    return client, info
+
+
+def on_time_check(summary) -> dict:
+    """Pre-registered check (A-85): on_time_rate = fraction_answered_in_time of the X2 triggers must be > 0.8."""
+    v = (summary.get("x2_triggers") or {}).get("fraction_answered_in_time")
+    if v is None:
+        return {"on_time_rate": None, "threshold": ON_TIME_MIN, "passes": None,
+                "line": f"on_time_rate undefined (no X2 trigger): check on_time_rate > {ON_TIME_MIN} cannot be evaluated"}
+    ok = v > ON_TIME_MIN
+    return {"on_time_rate": v, "threshold": ON_TIME_MIN, "passes": ok,
+            "line": f"on_time_rate = {v:.4f}; on_time_rate > {ON_TIME_MIN}: {'YES' if ok else 'NO'} (pre-registered check, not a gate)"}
 
 
 def stage_inputs(inputs_dir, root=ROOT) -> list[str]:
@@ -172,8 +222,14 @@ def main(argv=None) -> int:
         print(f"[x2-colab] {rs.LABEL}; seeds {a.seeds} modes {a.modes} ttl_hint {a.ttl_hint}", flush=True)
         if a.inputs_dir:
             print(f"[x2-colab] staged {len(stage_inputs(a.inputs_dir))} input files", flush=True)
+        gguf = None
+        if a.backend == "gguf_cuda":  # A-85: refuse (sha256, no offload) before any output exists
+            gguf = load_gguf_client(a.gguf_path)
         env_info = environment_info()
-        if a.mock:
+        if gguf:
+            client, info = gguf
+            kind, sync = "real_local_gpu_gguf", None
+        elif a.mock:
             from uavmec.agents.residual_m2 import MockLocalLLMClient
 
             client, kind, sync = MockLocalLLMClient(latency_s=0.5), "mock", None
@@ -196,11 +252,15 @@ def main(argv=None) -> int:
         warm = {"n": len(wl), "latencies_ms": [w["latency_ms"] for w in wl], "details": wl,
                 "note": "untimed throwaway generations, excluded from calls.jsonl and all statistics"}
         print(f"[x2-colab] warm-up latencies ms {warm['latencies_ms']}", flush=True)
-        extra = {"warmup": warm, "environment": env_info, "llm_client_type": kind}
+        extra = {"backend": a.backend, "warmup": warm, "environment": env_info, "llm_client_type": kind}
         res = rs.run_slice(out, a.seeds, a.modes, client, kind, checkpoints=tuple(a.checkpoints), model_info=info,
-                           ttl_hint=a.ttl_hint, manifest_extra=extra, assumption_ids=A_IDS)
+                           ttl_hint=a.ttl_hint, manifest_extra=extra, assumption_ids=A_IDS_GGUF if gguf else A_IDS)  # A-85 backend branch
         (out / "warmup.json").write_text(json.dumps(warm, indent=2))
         print(f"[x2-colab] done {res}", flush=True)
+        if res["completed"]:
+            chk = on_time_check(json.loads((out / "summary.json").read_text()))
+            (out / "on_time_check.json").write_text(json.dumps(chk, indent=2))
+            print(f"[x2-colab] {chk['line']}", flush=True)
     except Exception:  # noqa: BLE001
         print(traceback.format_exc(), file=sys.stderr, flush=True)
         if out.exists():
