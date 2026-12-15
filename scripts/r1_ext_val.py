@@ -365,8 +365,86 @@ def _variant_rows(arm, mode, seeds, run):
     return rows, counters
 
 
-def ablation(out, seeds=SEEDS, modes=MODES, arms=ABLATION_ARMS, train_dir=TRAIN_DIR, stored=STORED) -> dict:
+def _run_job(arm, mode, ck, seeds, fail_arm=None):
+    """One independent job: (per-episode frame, counters or None). Used in-process and in the worker processes."""
+    seeds = check_seeds(seeds)  # the seed guard also holds in a child process
+    if fail_arm is not None and arm == fail_arm:
+        raise RuntimeError(f"injected failure in arm {arm!r}")
+    if arm == M2:
+        return _context_rows(M2, mode, seeds), None
+    if arm == M3:
+        return _frame(rt._residual_rows(M3, mode, seeds, ck, rt.THRESHOLDS, 0, ROOT), arm, mode, ck), None
+    rows, cnt = _variant_rows(arm, mode, seeds, ck)
+    return _frame(rows, arm, mode, ck), {"arm": arm, "mode": mode, "checkpoint": ck, **cnt}
+
+
+def _worker_init() -> None:
+    import os
+
+    for k in ("OMP_NUM_THREADS", "MKL_NUM_THREADS"):
+        os.environ[k] = "1"
+    import torch
+
+    torch.set_num_threads(1)
+
+
+def _worker(idx, arm, mode, ck, seeds, fail_arm):
+    """Entry point of a child process (the module is imported there by name, scripts/ is on the inherited sys.path)."""
+    df, extra = _run_job(arm, mode, ck, seeds, fail_arm)
+    return idx, df, extra
+
+
+def _register_module() -> None:
+    """Tests load this file by path without registering it; spawn pickles functions by module name, so register it."""
+    if __name__ not in sys.modules:
+        import types
+
+        me = types.ModuleType(__name__)
+        me.__dict__.update(globals())  # same function objects, so pickle's identity check passes
+        sys.modules[__name__] = me
+
+
+def _run_jobs(out, jobs, seeds, stored, workers, fail_arm=None) -> dict:
+    """Run all jobs, M2 and M2+M3' first (reproduction check; a mismatch stops the run before any variant starts).
+    Returns {job index: (frame, counters)}. Any failure cancels the pending jobs and is re-raised."""
+    import multiprocessing as mp
+    from concurrent.futures import ProcessPoolExecutor, as_completed
+
+    phases = [[i for i, j in enumerate(jobs) if j[0] in (M2, M3)], [i for i, j in enumerate(jobs) if j[0] not in (M2, M3)]]
+    results = {}
+
+    def handle(i, df, extra):
+        if jobs[i][0] in (M2, M3):
+            check_reproduction(df, stored)
+        _save_job(out, i, df, extra)
+        results[i] = (df, extra)
+
+    if workers <= 1:
+        for idxs in phases:
+            for i in idxs:
+                arm, mode, ck = jobs[i]
+                df, extra = _run_job(arm, mode, ck, seeds, fail_arm)
+                handle(i, df, extra)
+        return results
+    _register_module()
+    with ProcessPoolExecutor(workers, mp_context=mp.get_context("spawn"), initializer=_worker_init) as ex:
+        try:
+            for idxs in phases:
+                futs = [ex.submit(_worker, i, *jobs[i], seeds, fail_arm) for i in idxs]
+                for f in as_completed(futs):
+                    handle(*f.result())
+        except BaseException:
+            ex.shutdown(wait=True, cancel_futures=True)
+            raise
+    return results
+
+
+def ablation(out, seeds=SEEDS, modes=MODES, arms=ABLATION_ARMS, train_dir=TRAIN_DIR, stored=STORED, workers=1,
+             _fail_arm=None) -> dict:
     seeds, out, modes, arms = check_seeds(seeds), Path(out), tuple(modes), tuple(arms)
+    workers = int(workers)
+    if workers < 1:
+        raise ValueError("workers must be >= 1")
     if out.exists():
         raise FileExistsError(f"output directory exists: {out}")
     if not modes or any(m not in MODES for m in modes):
@@ -383,23 +461,12 @@ def ablation(out, seeds=SEEDS, modes=MODES, arms=ABLATION_ARMS, train_dir=TRAIN_
     cks = sorted({c for a, _m, c in jobs if c != "-"})
     st = pd.read_csv(stored)
     man = _start(out, seeds, modes, {"arms": list(arms), "n_jobs": len(jobs), "stored_rows": _rel(stored),
-                                     "train_episodes": TRAIN_EPISODES, "flag_rule": [FLAG_PP, FLAG_TOL]},
+                                     "train_episodes": TRAIN_EPISODES, "flag_rule": [FLAG_PP, FLAG_TOL],
+                                     "workers": workers},
                  _inputs(stored), cks)
-    parts, counters = [], []
-    for i, (arm, mode, ck) in enumerate(jobs):
-        extra = None
-        if arm == M2:
-            df = _context_rows(M2, mode, seeds)
-        elif arm == M3:
-            df = _frame(rt._residual_rows(M3, mode, seeds, ck, rt.THRESHOLDS, 0, ROOT), arm, mode, ck)
-        else:
-            rows, cnt = _variant_rows(arm, mode, seeds, ck)
-            df, extra = _frame(rows, arm, mode, ck), {"arm": arm, "mode": mode, "checkpoint": ck, **cnt}
-            counters.append(extra)
-        if arm in (M2, M3):
-            check_reproduction(df, st)
-        _save_job(out, i, df, extra)
-        parts.append(df)
+    results = _run_jobs(out, jobs, seeds, st, workers, _fail_arm)
+    parts = [results[i][0] for i in range(len(jobs))]  # job order, not completion order
+    counters = [results[i][1] for i in range(len(jobs)) if results[i][1] is not None]
     per = pd.concat(parts, ignore_index=True)
     cdf = pd.DataFrame(counters, columns=["arm", "mode", "checkpoint", "n_actions", "n_shield_changed", "n_above_cap"])
     cdf.to_csv(out / "counters.csv", index=False)
@@ -414,8 +481,12 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Validation-seed runs of spec 20.10 (S-G3 and S-G4), seeds 2000-2099")
     ap.add_argument("what", choices=("lyapunov", "ablation"))
     ap.add_argument("--out", required=True, help="new output directory")
+    ap.add_argument("--workers", type=int, default=1, help="ablation only: number of worker processes (default 1)")
     a = ap.parse_args(argv)
-    rep = {"lyapunov": lyapunov, "ablation": ablation}[a.what](a.out)
+    if a.what == "ablation":
+        rep = ablation(a.out, workers=a.workers)
+    else:
+        rep = lyapunov(a.out)
     print(json.dumps(rep, indent=1))
     return 0
 

@@ -279,3 +279,35 @@ def test_no_slow_loop_guard(ev):
     for key in ("n_triggers", "n_calls", "n_directive_slots"):
         with pytest.raises(RuntimeError, match="slow loop"):
             ev.check_no_slow_loop([{**ok[0], key: 1}], "fix_m")
+
+
+# ------------------------------------------------------------------------------------------------ parallel workers
+@needs
+def test_workers_equal_serial(ev, tmp_path):
+    arms = ("M2", "M2+M3'", "fix_m", "only_k")
+    a, b = tmp_path / "s", tmp_path / "p"
+    ev.ablation(a, [2000, 2001], modes=("nominal",), arms=arms, workers=1)
+    ev.ablation(b, [2000, 2001], modes=("nominal",), arms=arms, workers=3)
+    for f in ("per_episode.csv", "counters.csv", "report.json"):
+        assert (a / f).read_bytes() == (b / f).read_bytes(), f
+    assert sorted(p.name for p in (a / "jobs").iterdir()) == sorted(p.name for p in (b / "jobs").iterdir())
+    ma, mb = (json.loads((d / "manifest.json").read_text()) for d in (a, b))
+    assert (ma["workers"], mb["workers"]) == (1, 3) and mb["completed"] is True
+
+
+@needs
+def test_workers_failing_job_leaves_incomplete(ev, tmp_path):
+    with pytest.raises(RuntimeError, match="injected"):
+        ev.ablation(tmp_path / "ab", [2000], modes=("nominal",), arms=("M2", "M2+M3'", "fix_m", "only_k"), workers=2,
+                    _fail_arm="only_k")
+    man = json.loads((tmp_path / "ab" / "manifest.json").read_text())
+    assert man["completed"] is False and man["workers"] == 2
+    assert not (tmp_path / "ab" / "per_episode.csv").exists()
+
+
+def test_workers_validation(ev, tmp_path):
+    with pytest.raises(ValueError):
+        ev.ablation(tmp_path / "o", [2000], workers=0)
+    with pytest.raises(ValueError):
+        ev._run_job("fix_m", "nominal", "x", [5000])
+    assert not (tmp_path / "o").exists()

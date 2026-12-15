@@ -719,3 +719,38 @@ Source: `results/r1_supp_latency_2026-12-15/` from `scripts/r1_supplement.py lat
 CPU: 13th Gen Intel Core i9-13900H (20 logical CPUs), pinned to logical CPU 4, governor `powersave`, 1 torch thread, niceness 0, load average 1.1 at the start, Linux 6.12; Python and torch versions in `manifest.json`. No sample exceeded 5 ms.
 
 Limitations: a Python implementation on a laptop CPU, not UAV or sensor hardware; trigger, arbiter and communication are not included; the environment slot is 1 s (Lin et al.), so this shows real-time feasibility and not a change of any other result.
+
+## F-37 | 2026-12-15 | Neither an ideal trigger nor stronger slow-loop actions rescue the slow loop (S-G2, validation seeds)
+
+Source: `results/r1_diag_m4_2026-12-15/` (`scripts/r1_diag_m4.py`) and `results/r1_diag_oracle_2026-12-15/` (`scripts/r1_diag_oracle.py`), both commit 9ca7cee, registered in spec 20.10 (S-G2, A-89, A-90) before the run. **Validation seeds 2000-2099, 100 episodes per mode, 3 M3' checkpoints; no LLM.** The oracle trigger reads the true OOD start: it is a diagnostic, not a method. Paired differences to M2 + M3', percentile bootstrap (10 000 resamples, RNG seed 0; pooled OOD = 300 episode pairs, as 18.9 and 19.7). Means recomputed independently from `per_episode.csv` (agreement below 1e-9).
+
+| Trigger | Action | OOD-window Emergency (pp) | Nominal WS (pp) | Pooled OOD WS (pp) | Material |
+|---|---|---|---|---|---|
+| hybrid | config 9 | +0.18 [-0.01, +0.39] | +0.01 [-0.05, +0.06] | -0.02 [-0.10, +0.04] | no |
+| hybrid | S1 | +0.32 [+0.02, +0.63] | -2.16 [-2.69, -1.67] | -2.56 [-2.86, -2.27] | no |
+| hybrid | S2 | -0.58 [-1.28, -0.03] | -0.35 [-0.64, -0.09] | -0.89 [-1.11, -0.69] | no |
+| hybrid | S3 | -0.63 [-1.34, -0.05] | -2.50 [-3.14, -1.91] | -3.43 [-3.81, -3.06] | no |
+| oracle | config 9 | +0.56 [+0.29, +0.87] | 0 (never fires) | -0.18 [-0.26, -0.10] | no |
+| oracle | S1 | +0.70 [+0.34, +1.08] | 0 (never fires) | -3.62 [-3.87, -3.38] | no |
+| oracle | S2 | -0.33 [-0.84, +0.18] | 0 (never fires) | -1.40 [-1.64, -1.16] | no |
+| oracle | S3 | -0.28 [-0.82, +0.25] | 0 (never fires) | -4.75 [-5.01, -4.49] | no |
+
+Registered reading (material = window Emergency >= +2.6 pp with CI low > 0 and WS loss within 1.0 pp): no arm is material, so neither explanation, within these actions, accounts for the failure of the slow loop. With ideal timing the frozen rule gains +0.56 pp, against +0.18 pp with the hybrid trigger. The X2 arbiter with the oracle trigger is therefore not run (registered condition not met).
+
+Limits: only the four registered actions were tried, so another action space could still help. The pooled bootstrap treats the three modes of one seed as separate pairs; resampling whole seeds gives wider intervals: for S2 and S3 with the hybrid trigger they then include 0 (-0.58 [-1.61, +0.14] and -0.63 [-1.67, +0.09], independent check), so a loss is not established there; no arm becomes material either way. Not a test result.
+
+## F-38 | 2026-12-15 | Lyapunov baseline, V = 0.01 selected; it is stronger than expected (S-G3 selection, validation seeds)
+
+Source: `results/r1_ext_lyapunov_2026-12-15/` (`scripts/r1_ext_val.py lyapunov`, commit fac1c06), rule and grid registered in spec 20.10 (S-G3, A-92). Validation seeds 2000-2099, nominal. Selection recomputed independently.
+
+WS / Emergency: V 0.001 0.426 / 0.318; 0.003 0.459 / 0.353; **0.01 0.494 / 0.389**; 0.03 0.462 / 0.337; 0.1 0.428 / 0.292; 0.3 0.427 / 0.293. Qualifying: 0.003, 0.01, 0.03. Same seeds: DecOppPaced 0.509 / 0.301, M2 0.460 / 0.475, M2 + M3' 0.502 / 0.487.
+
+Lyapunov(V = 0.01) minus M2 + M3': WS -0.86 pp [-1.59, -0.11], Emergency -9.82 pp [-11.15, -8.46] (independent recomputation, descriptive). The registration text expected a weak baseline; that expectation was wrong. These values are on the seeds used to select V, so they favour the Lyapunov rule.
+
+## F-39 | 2026-12-15 | The final shield changes no evaluated action of M3' without a directive, in any mode
+
+Source: `results/r1_shield_count_2026-12-15/` (`count.py`, one json per mode; commit fac1c06, script sha256 in each file). Calibration seeds 1000-1099, default directive, no exploration noise, three M3' checkpoints. Action counts only; no success value was read.
+
+Shield changed 0 of 8 000 sensor actions per checkpoint in each of nominal, O1, O2 and O3 (0 of 96 000 in total); no action was above the cap. This fits the arithmetic of spec 20.10 (largest allowance factor 4.5, below alpha_S = 6).
+
+Limits: evaluation only, so the effect of the shield during training is not separated; with a directive (gamma_Emg = 2) the factor can reach 9, which was not counted.
