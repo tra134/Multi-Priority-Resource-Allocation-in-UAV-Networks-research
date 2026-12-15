@@ -775,3 +775,32 @@ Source: `results/r1_ext_ablation_2026-12-15/` (`scripts/r1_ext_val.py ablation`,
 - Descriptive, not registered: unbounded minus DecOppPaced, nominal WS +1.56 [+0.83, +2.30], Emergency +20.1 [+18.3, +22.0]; pooled OOD WS +1.31 [+0.89, +1.73] (`results/r1_ext_recompute_2026-12-15/extra_g4.txt`).
 
 Limits: the unbounded variant was trained as an ablation, not proposed as a method; using it as one needs a registration and seeds that have not been used. The masked variants show what the trained policy relies on, not what training without a component would reach. Why the bound costs performance was not examined.
+
+## F-41 | 2026-12-16 | Single run on unused seeds 9100-9199 (spec 20.11): H-U1, H-U2 and H-U3 pass; M2 + M3'-U is the main method
+
+Source: `results/r1u_test_2026-12-16/` (one run, completed, not voided, commit 330d0e9, tag `r1u-frozen`, no LLM), `results/r1u_analysis_2026-12-16/report.json`. Hypotheses, thresholds and consequences registered before the run; no tuning on these seeds. 100 episodes per mode, 3 training seeds per learned arm. Paired differences in pp with percentile bootstrap 95% CI. A checker written before the opening (`results/r1u_recompute_2026-12-16/recompute_u.py`) gives the same numbers and verdicts.
+
+| Hypothesis (nominal) | WS difference | Emergency difference | Verdict |
+|---|---|---|---|
+| H-U1: M3'-U minus M2 (WS >= +2.5, CI low > 0; Emergency mean >= -1.0) | +6.57 [+6.01, +7.11] | +2.68 [+1.64, +3.74] | passes |
+| H-U2: M3'-U minus M3' (WS >= +1.0, CI low > 0; Emergency mean >= -1.0) | +1.88 [+1.48, +2.28] | +1.42 [+0.67, +2.16] | passes |
+| H-U3: M3'-U minus DecOppPaced (both CI lows > 0) | +2.21 [+1.51, +2.89] | +21.13 [+19.14, +23.18] | passes |
+
+Safety gate: zero violations in arms 2 and 3 in all modes; the shield changed 0 of 96 000 actions of each arm.
+
+Descriptive (30 differences, no threshold, no multiplicity correction), M3'-U minus the other arm:
+
+| Other arm | nominal WS | nominal Emergency | pooled OOD WS | pooled OOD Emergency | OOD-window Emergency |
+|---|---|---|---|---|---|
+| M2 | +6.57 | +2.68 | +6.36 [+6.03, +6.69] | +2.73 [+2.13, +3.33] | +3.13 [+1.76, +4.54] |
+| M2 + M3' | +1.88 | +1.42 | +2.03 [+1.80, +2.26] | +1.22 [+0.78, +1.66] | **+0.37 [-0.74, +1.40]** |
+| DecOppPaced | +2.21 | +21.13 | +1.63 [+1.21, +2.06] | +17.13 [+16.15, +18.17] | +14.58 [+12.63, +16.59] |
+| Lyapunov V=0.01 | +3.84 [+3.08, +4.59] | +12.20 [+10.77, +13.63] | +3.86 [+3.41, +4.31] | +11.11 [+10.30, +11.94] | +7.25 [+5.73, +8.77] |
+| MAPPO-GRU | +14.68 [+13.80, +15.56] | +25.93 [+24.07, +27.73] | +13.57 [+13.05, +14.06] | +22.14 [+21.15, +23.14] | +17.03 [+14.97, +19.17] |
+| PD-ES-MAPPO-GRU | +8.05 [+7.27, +8.84] | +29.03 [+27.07, +31.01] | +6.93 [+6.47, +7.39] | +23.39 [+22.38, +24.40] | +18.31 [+16.14, +20.56] |
+
+- Registered consequence: M2 + M3'-U is the main method of the paper and M3' is reported as its bounded version. F-40 (the bound costs performance) is confirmed on new seeds.
+- The registered statement on recurrent networks may be made (both GRU arms, WS and Emergency).
+- Per training seed, nominal WS: M3'-U 0.524, 0.533, 0.513; M3' 0.498, 0.520, 0.496; M2 0.458.
+
+Limits: no improvement over M3' is shown for Emergency success inside the OOD windows. The shield never acted, so it is a safeguard and not a source of the gain. One scenario size (8 sensors, 2 UAVs), our environment and three training seeds; CIs do not cover training variation. Execution: 2 workers, turbo clock off, on battery (amendment of A-98 made before the opening), at most 53 C.
