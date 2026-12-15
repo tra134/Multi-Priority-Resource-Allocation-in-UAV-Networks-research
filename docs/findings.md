@@ -631,3 +631,29 @@ Facts:
 5. On every OOD mode DecOpportunisticPacedPrio has the highest Emergency success among the implementable arms (OOD-window 0.25-0.36 vs 0.11-0.20 for A0/A1), and DecOpportunisticPaced the highest WS among them; the GRU arms A0/A1 sit between PD and the heuristics on WS. UB-H-prio (a non-implementable upper bound) has WS 0.68-0.72 and no Emergency success metric.
 
 Limitations: the A2 question (does the LLM help over the rule arbiter?) has no measured answer on these seeds; the cause is provider rate limiting at the pre-registered pacing, not the method. The analysis driver `scripts/f3_report.py` was written after the run (not in the frozen record); it adds only file reading and the descriptive table, and its first output had a NaN handling bug (P-064; superseded folders `results/f3_analysis_2026-12-03/` and `_v2/`, identical H-M1 and G-E4). The bootstrap resamples episodes although slow-loop state carries across episodes (19.7). S5 is a MockLLM fault check and gives no performance evidence. The finding ID is F-29 as registered in spec 19.7 (not F-31).
+
+## F-31 | 2026-12-15 | R1 Phase 1 test on 9000-9099 (env-v3.3): H-R1 passes (M2 + M3' gains +4.58 pp nominal WS over M2, Emergency floor held); H-R3 reference comparison favours M2 + M3' over PD-ES-MAPPO and MAPPO
+
+Source: `results/r1_test_phase1_2026-12-14/` (`per_episode.csv`, `manifest.json`) from `scripts/r1_test.py --final-test` at tag `r1-frozen` (commit 74ee0fb, tracked tree clean, frozen record `results/r1_frozen_2026-12-14/frozen.json`); statistics `scripts/r1_analyse.py` into `results/r1_analysis_2026-12-14/report.json` (sha256 3de9ddc1...). Seeds 9000-9099, opened once for Phase 1 (spec 20.1, 20.6 (f)); modes nominal, O1, O2, O3. Statistics: paired by seed, percentile bootstrap 95% CI, 10 000 resamples, RNG seed 0. LLM client: none; no real LLM and no API call were used (Phase 1 has no LLM on its path). An independent recomputation from `per_episode.csv` (own pandas script, same bootstrap settings) matched every logged number at two decimals (P-066).
+
+Facts:
+1. **H-R1 passes.** WS(M2 + M3') minus WS(M2), nominal: **+4.58 pp [+4.05, +5.12]** (threshold +2.5 pp, CI lower bound above 0). Emergency floor: success_E difference **+1.55 pp [+0.59, +2.60]** (floor -1.0 pp).
+2. **Reference WS, nominal (mean over 100 episodes):** UB-H-prio 0.724 (non-implementable upper bound), M2 + M3' 0.509, full arm 0.508, M2 0.463, X1 0.462, PD-ES-MAPPO 0.436, MAPPO 0.388.
+3. **H-R3 (reported, no threshold):** M2 + M3' over PD-ES-MAPPO: WS +7.23 pp nominal and +6.23 pp OOD, nominal Emergency success +31.76 pp. M2 + M3' over MAPPO: WS +12.06 pp nominal and +10.51 pp OOD.
+4. G-E4 safe for M2 + M3' (see F-32 fact 3).
+
+Limitations: one test opening and one environment version (env-v3.3); the bootstrap resamples episodes although slow-loop state is not part of these arms. The M3' gain is over M2 (the analytical residual base), not over the best heuristic arms of F-29; UB-H-prio remains 21.5 pp above M2 + M3' in nominal WS. Seeds 9000-9099 are now used for Phase 1 and cannot be reused for tuning.
+
+## F-32 | 2026-12-15 | R1 Phase 1 test on 9000-9099 (env-v3.3): H-R2 FAILS (full arm +1.68 pp pooled OOD-window Emergency over M2, threshold +4.0 pp); loop-level M4' contribution is only +0.30 pp; G-E4 safe
+
+Source: same run, commit (74ee0fb, tag `r1-frozen`), seeds (9000-9099), artifacts and statistics as F-31 (`results/r1_test_phase1_2026-12-14/`, `results/r1_analysis_2026-12-14/report.json`). LLM client: none (no real LLM, no API call); the M4' arms use the frozen trigger thresholds and the rule directive path only.
+
+Facts:
+1. **H-R2 fails.** Full arm (M2 + M3' + M4') minus M2, pooled OOD-window Emergency success over O1-O3: **+1.68 pp [+0.60, +2.75]**. The CI lower bound is above 0, but the mean is below the pre-registered threshold of +4.0 pp, so the hypothesis is not met.
+2. **Decomposition (pooled OOD-window Emergency, paired):** M3' part (M2 + M3' minus M2) **+1.38 pp [+0.28, +2.47]**; M4' part (full minus M2 + M3') **+0.30 pp [+0.04, +0.60]**; X1 minus M2 **+0.16 pp [-0.40, +0.76]** (interval includes 0). The loop-level M4' contribution is only +0.30 pp; most of the full-arm gain comes from M3'. This agrees with the weak leverage of gamma_Emg found on validation (P-065).
+3. **G-E4 safe:** all four safety counters are 0 for M2 + M3' and for the full arm.
+4. **WS guardrails met:** nominal -0.04 pp [-0.15, +0.04]; OOD -0.11 pp [-0.19, -0.03] (floor -1.0 pp on the mean).
+5. By spec 20.3 the outcome is reported as it is: no tuning on 9000-9099 and no change of thresholds after the run.
+
+Limitations: the same as F-31. The failure applies to the M4' trigger and directive as frozen (A-78 configuration selected on validation, rule arbiter); it does not test the LocalLLM arm X2 (Phase 2, not run). The effect size is small relative to the threshold, so a different directive or trigger design would be a new direction needing its own registration and fresh seeds.
+
