@@ -9,8 +9,8 @@
 #     >= 75 C, resume (SIGCONT) at <= 65 C;
 #   - battery: pause at <= 10 % without mains, resume when mains is back;
 #   - RAM: MemAvailable < 300 MB terminates the tree (SIGTERM, SIGKILL after 30 s); the run counts as a crash.
-# Mains power is required at the start. --allow-battery is accepted only when the command contains the word `dryrun`
-# and neither `run` nor `--final-test`.
+# Mains power is required at the start unless --allow-battery is given (allowed for every command, the final run included:
+# amendment of A-98 by the HUMAN, 2026-12-16). The pause at <= 10 % battery applies in both cases.
 # The log gets START, every PAUSE and RESUME, a RAM stop and END with exit_code, max_temp_c and the number of pauses.
 # The exit code is the exit code of the command (exit 2: usage, 3: no mains, 4: no package sensor).
 # Interrupt safety: a trapped signal (TERM, INT, HUP) first resumes the tree, then sends SIGTERM to it (python turns it into SystemExit, so a run is recorded as voided); the EXIT
@@ -77,13 +77,7 @@ mem_avail_kb() { awk '/^MemAvailable:/ {print $2}' "$MEMINFO" 2>/dev/null; }
 
 # ----------------------------------------------------------------------------------------------- start checks
 if ! mains_online; then
-  if [ "$ALLOW_BAT" = 1 ]; then
-    has_dry=0
-    for a in "$@"; do
-      case "$a" in run|--final-test) echo "run_cool: --allow-battery is for dryrun only" >&2; log "REFUSED allow-battery with run"; exit 3 ;; dryrun) has_dry=1 ;; esac
-    done
-    [ "$has_dry" = 1 ] || { echo "run_cool: --allow-battery needs the command word dryrun" >&2; log "REFUSED allow-battery without dryrun"; exit 3; }
-  else
+  if [ "$ALLOW_BAT" != 1 ]; then
     echo "run_cool: no mains power; refusing to start" >&2
     log "REFUSED no mains power"
     exit 3

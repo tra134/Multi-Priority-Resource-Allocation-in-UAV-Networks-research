@@ -13,7 +13,7 @@ Steps (after the HUMAN approved each one; every long command goes through script
   3. python scripts/r1_u_test.py freeze --out <F> --dryrun <D> [--cool-log <log>]   (clean tracked tree; commit unchanged)
   4. git tag r1u-frozen on HEAD (the tag is made by hand, never by this script)
   5. HUMAN approval of the opening
-  6. scripts/run_cool.sh --log <log2> -- venv/bin/python scripts/r1_u_test.py run --final-test --frozen <F> --out <O>
+  6. scripts/run_cool.sh --log <log2> [--allow-battery] -- venv/bin/python scripts/r1_u_test.py run --final-test --frozen <F> --out <O>
   7. python scripts/r1_u_test.py analyse --run <O> --out <A>
 
 `run --final-test` needs, all checked BEFORE the once-only marker (results/R1U_TEST_OPENED.json): tag r1u-frozen = HEAD, a

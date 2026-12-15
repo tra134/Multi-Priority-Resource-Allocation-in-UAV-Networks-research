@@ -1132,13 +1132,13 @@ def test_cool_pins_cores_nice_and_single_thread(tmp_path):
     assert lines[0].split()[-1] == "12-19" and lines[1].strip() == "10" and lines[2].split() == ["1", "1", "1"]
 
 
-def test_cool_refuses_without_mains_and_battery_only_for_dryrun(tmp_path):
+def test_cool_without_mains_needs_allow_battery(tmp_path):
     r = Rig(tmp_path, mains=0)
     code, _o, _e = r.run(["true"])
     assert code == 3 and "mains" in (r.logtext() + _e).lower()
-    for cmd in (["true", "run", "--final-test"], ["true", "run"], ["true"], ["true", "dryrun", "run"]):
+    for cmd in (["true", "run", "--final-test"], ["true", "dryrun"], ["true"]):
         code, _o, _e = r.run(cmd, extra=("--allow-battery",))
-        assert code != 0, cmd
+        assert code == 0, cmd
     marker = tmp_path / "ran.txt"
     code, _o, _e = r.run(["bash", "-c", f"echo ok > {marker}", "dryrun"], extra=("--allow-battery",))
     assert code == 0 and marker.read_text().strip() == "ok"
@@ -1190,11 +1190,6 @@ def test_cool_pauses_at_10_percent_battery_without_mains(tmp_path):
     pidf = tmp_path / "pids"
     try:
         p = r.start(pids_file_cmd(pidf), extra=("--allow-battery",))
-        # not a dryrun command: refused; start again as a dryrun command
-        p.wait(timeout=10)
-        assert p.returncode != 0
-        p = r.start(["bash", "-c", f"sleep 60 & sleep 60 & echo $$ $(jobs -p) > {pidf}; wait", "dryrun"],
-                    extra=("--allow-battery",))
         assert wait_for(lambda: len(read_pids(pidf)) == 3)
         tree = read_pids(pidf)
         (r.pw / "BAT0" / "capacity").write_text("11\n")
