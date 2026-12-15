@@ -755,7 +755,7 @@ Shield changed 0 of 8 000 sensor actions per checkpoint in each of nominal, O1, 
 
 Limits: evaluation only, so the effect of the shield during training is not separated; with a directive (gamma_Emg = 2) the factor can reach 9, which was not counted.
 
-## F-40 | 2026-12-15 | S-G4 (validation seeds): the bound on the residual costs performance; the gain of M3' comes from the pacing and bandwidth components, not from the margin component or the shield
+## F-40 | 2026-12-15 | S-G4 (validation seeds): the bound on the residual costs performance; the gain of M3' comes from the pacing and load-weight components, not from the margin component or the shield
 
 Source: `results/r1_ext_ablation_2026-12-15/` (`scripts/r1_ext_val.py ablation`, commit f7b0efc, 112 jobs), trained variants `results/r1_ext_train_2026-12-15/` (commit 9ca7cee, 50 000 episodes, seeds 0-2), registered in spec 20.10 (S-G4, A-93) before training. **Validation seeds 2000-2099, not a test result.** Paired differences in pp, percentile bootstrap (10 000 resamples, RNG seed 0). Recomputed by a checker written before the results existed: 0 differences. 80 comparisons, 8 with a verdict, no multiplicity correction.
 
@@ -765,7 +765,7 @@ Source: `results/r1_ext_ablation_2026-12-15/` (`scripts/r1_ext_val.py ablation`,
 | (b) unbounded, no shield | -2.28 [-2.75, -1.83] | -1.51 [-2.46, -0.60] | as (a) |
 | fix_m (no margin residual) | +0.01 [-0.17, +0.19] | -0.11 [-0.62, +0.39] | no contribution shown |
 | fix_k (no pacing residual) | +1.51 [+1.17, +1.86] | -0.67 [-1.32, +0.01] | contributes |
-| fix_b (no bandwidth residual) | +2.63 [+2.29, +2.98] | +2.37 [+1.73, +3.02] | contributes |
+| fix_b (no load-weight residual) | +2.63 [+2.29, +2.98] | +2.37 [+1.73, +3.02] | contributes |
 | only_m | +4.22 [+3.75, +4.68] | +1.23 [+0.28, +2.20] | contributes (k and b) |
 | only_k | +2.59 [+2.20, +2.99] | +2.33 [+1.57, +3.11] | contributes (m and b) |
 | only_b | +1.47 [+1.14, +1.81] | -0.93 [-1.64, -0.20] | contributes (m and k) |
@@ -773,6 +773,8 @@ Source: `results/r1_ext_ablation_2026-12-15/` (`scripts/r1_ext_val.py ablation`,
 - The unbounded variant is better than M3' in all five quantities (pooled OOD WS +2.47, OOD Emergency +1.93, OOD-window Emergency +1.64 pp), and each of its three training seeds is above all three of M3' in nominal WS (0.533, 0.525, 0.517 against 0.497, 0.514, 0.495).
 - (a) and (b) are the same policies: all 482 stored tensors are equal for each seed. The shield changed no action (0 of 96 000 in evaluation), and no action was above the cap without it. All energy violation counters are zero in every arm.
 - Descriptive, not registered: unbounded minus DecOppPaced, nominal WS +1.56 [+0.83, +2.30], Emergency +20.1 [+18.3, +22.0]; pooled OOD WS +1.31 [+0.89, +1.73] (`results/r1_ext_recompute_2026-12-15/extra_g4.txt`).
+
+Correction (2026-12-16): the third component (b) was first called "bandwidth" here and in the message of commit 1c6ad16. It is the weight of the UAV load in the choice of the UAV (`residual_m2.py`, `1 + DELTA_B * a_b`). No number changes.
 
 Limits: the unbounded variant was trained as an ablation, not proposed as a method; using it as one needs a registration and seeds that have not been used. The masked variants show what the trained policy relies on, not what training without a component would reach. Why the bound costs performance was not examined.
 
