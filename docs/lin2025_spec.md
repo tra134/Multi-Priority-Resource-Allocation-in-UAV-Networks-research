@@ -1116,6 +1116,8 @@ Not changed by this section (checked against the earlier text): the PD reference
 
 **Status (2026-12-15, X2 dev slice; dev sanity check, not evidence):** A-83 registered. `scripts/r1_x2_slice.py` and `LocalGGUFClient` (`src/uavmec/control/local_gguf.py`) run X2 (M2 + M3' + M4'-LocalLLM) with the local GGUF model on validation seeds 2000-2009, modes O1-O3, next to arm 5, arm 6 and X1 on identical episodes. Output `results/x2_slice_dev_2026-12-15/`. Seeds 2000-2099 only (code guard); 5000-8099 and 9000-9099 are refused. Not Phase 2 (20.6 (g)) and not a result; no finding is written from it.
 
+**Status (2026-12-15, TE-205):** Phase 2 (20.6 (g), A-86) is done: X2 was run once on 9000-9099 at tag `r1-x2-frozen` (commit d6db9ba). H-R4 is measured (infrastructure fraction 0.0): X2 minus M4'-Rule on OOD-window Emergency is -0.21 pp. Results are in F-33 of `docs/findings.md`. This replaces the "Phase 2 has not been started" sentence of the status above; 9000-9099 is now used for both phases.
+
 **Why a new direction.** F-29: the GRU fast loop with the rule arbiter (A1) gains +0.56 pp Emergency in the OOD windows (threshold +3.0 pp) and is below the analytical heuristics in WS and Emergency; the LLM arm was not measured (P-063, HTTP 429). F-27: the optimisation gap UB-H-prio minus the best centralised heuristic is 8.3-19.5 pp, so coordination room exists. Direction (g) keeps the analytical heuristic as the base and lets learning act only as a bounded correction.
 
 ### 20.1 Seeds (HUMAN decision 2026-12-03)

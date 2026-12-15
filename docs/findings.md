@@ -657,3 +657,15 @@ Facts:
 
 Limitations: the same as F-31. The failure applies to the M4' trigger and directive as frozen (A-78 configuration selected on validation, rule arbiter); it does not test the LocalLLM arm X2 (Phase 2, not run). The effect size is small relative to the threshold, so a different directive or trigger design would be a new direction needing its own registration and fresh seeds.
 
+## F-33 | 2026-12-15 | R1 Phase 2 (X2, LocalLLM) on 9000-9099: H-R4 is measured; the local 3B LLM arbiter does not improve on the rule arbiter (-0.21 pp OOD-window Emergency), and all differences are below 0.25 pp
+
+Source: `results/x2_phase2_2026-12-15/` (`per_episode.csv`, `calls.jsonl`, `manifest.json`) from `scripts/r1_x2_phase2.py run --final-test` at tag `r1-x2-frozen` (commit d6db9ba, tracked tree clean, record `results/r1_x2_frozen_2026-12-15/frozen.json`, sha256 9ac96de5...); statistics `scripts/r1_x2_analyse.py` into `results/r1_x2_analysis_2026-12-15/report.json`. Registered before the run as A-86 (spec 20.6 (g), O-28, O-29). LLM client: real, local (`real_local_gpu_gguf`): Qwen2.5-3B-Instruct GGUF Q4_K_M, llama.cpp with CUDA on a Colab T4, greedy, no API call. One run, 1 200 episodes (4 modes x 3 checkpoints x 100 seeds). The reference arms are the Phase 1 rows (F-31, F-32), paired by seed, percentile bootstrap 95% CI, 10 000 resamples, RNG seed 0. An independent recomputation with its own script matched every mean at two decimals and every CI bound within 0.01 pp (bootstrap random stream).
+
+Facts (descriptive, no pass/fail; pp = percentage points):
+1. **Measured.** 1 027 calls, all valid JSON, schema-valid and inside the 2-slot limit (infrastructure fraction 0.0, limit 0.5); latency median 778 ms, p90 797 ms, max 825 ms. Every directive took effect 1 slot after its trigger.
+2. **H-R4, X2 minus M4'-Rule:** OOD-window Emergency **-0.21 [-0.43, -0.01]**; WS nominal -0.01 [-0.04, +0.02], OOD +0.09 [+0.03, +0.15]; Emergency success nominal -0.17 [-0.35, -0.01], OOD -0.17 [-0.28, -0.05].
+3. **X2 minus M2 + M3' (no slow loop):** OOD-window Emergency +0.09 [-0.08, +0.30]; WS nominal -0.05 [-0.15, +0.03], OOD -0.02 [-0.07, +0.03]; Emergency success nominal +0.12 [-0.03, +0.29], OOD +0.13 [+0.02, +0.24].
+4. **What the LLM chose:** gamma_emg 1.0 (no intervention) in 608 calls (59%), 1.5 in 129, 2.0 in 290; no reserved subcarrier in any call; ttl 5 in 900, 3 in 121, 2 in 6. The rule arm always uses gamma 2.0, no reservation, ttl 5.
+5. **G-E4:** all four safety counters are 0 for X2.
+
+Limitations: seeds 9000-9099 had already been opened for Phase 1 when X2 was run on them (O-28; nothing was changed after either run). One model (3B, 4-bit), one prompt, one environment version. X2 minus M4'-Rule mixes decision quality with the 1-slot delay of the LLM (the rule acts at once); this run cannot separate them. The directive itself has little leverage (P-065, F-32: the rule arm gains only +0.30 pp), so a small effect was expected, and the result says nothing about LLM arbiters with a stronger directive. The result does not change H-R1 (pass) or H-R2 (fail).
