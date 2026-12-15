@@ -166,7 +166,7 @@ What matches:
 2. Table 4 under v1.2 (test T-5): replaying the Table 4 slot in `LinMECEnv` with an extra link loss of L dB, all 8 sensors match the paper's success/fail under both readings (R1, R2) for L in [5.0, 8.75] dB (16 of 121 grid values, one contiguous interval; `t5_scores.csv`). At L = 0 (v1.0) the replay gives 7/8 under each reading (MU6 predicted to succeed, paper says it fails), the same 14/16 as T-2, reproduced exactly. The pre-registered rule gave L* = 7.0 dB (A-44, lin-env-v1.2).
 
 What does not match:
-1. Learned methods (F-2, F-11): at N = 8 on v1.0 all six learned configurations reach 0.988-0.993 success against Lin's 0.4211-0.8563; the reproduction gate fails on all four items. POS_MADDPG_NOMA 0.9927 vs 0.8563. The v1.1 pilot (one seed) was also saturated (0.980 and 0.997).
+1. Learned methods (F-2, F-11): at N = 8 on v1.0 all six learned configurations reach 0.988-0.993 success against Lin's 0.3462-0.8563; the reproduction gate fails on all four items. POS_MADDPG_NOMA 0.9927 vs 0.8563. The v1.1 pilot (one seed) was also saturated (0.980 and 0.997).
 2. The ranking of methods and the SIC effect are not reproduced (F-2); this has not been tested on v1.2 because learned methods were not retrained on it.
 
 Heuristic levels on v1.2 (L = 7 dB), success rate v1.0 -> v1.2 [paired diff 95% CI, pp] (`results/v1_2_baselines_2026-11-20/summary.csv`):
