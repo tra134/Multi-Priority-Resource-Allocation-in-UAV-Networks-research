@@ -669,3 +669,53 @@ Facts (descriptive, no pass/fail; pp = percentage points):
 5. **G-E4:** all four safety counters are 0 for X2.
 
 Limitations: seeds 9000-9099 had already been opened for Phase 1 when X2 was run on them (O-28; nothing was changed after either run). One model (3B, 4-bit), one prompt, one environment version. X2 minus M4'-Rule mixes decision quality with the 1-slot delay of the LLM (the rule acts at once); this run cannot separate them. The directive itself has little leverage (P-065, F-32: the rule arm gains only +0.30 pp), so a small effect was expected, and the result says nothing about LLM arbiters with a stronger directive. The result does not change H-R1 (pass) or H-R2 (fail).
+
+## F-34 | 2026-12-15 | S-R1 (validation seeds 2000-2099, not a test result): M2 + M3' does not exceed the class-blind heuristic DecOppPaced in WS (-0.72 pp nominal, -1.16 pp OOD) but has far higher Emergency success (+18.6 pp nominal, +10.4 pp in the OOD window)
+
+Source: `results/r1_supp_compare_2026-12-15/` from `scripts/r1_supplement.py compare` (commit b89d611, clean tree), registered in spec 20.9 before the run. **Validation seeds 2000-2099, 100 episodes per mode; 9000-9099 not opened.** No LLM. Paired by seed, mean over the 3 M3' checkpoints, percentile bootstrap 95% CI, 10 000 resamples, RNG seed 0. All numbers of F-34 to F-36 quoted below were recomputed by an independent script and match at two decimals, except the per-mode intervals and the interval pooled over all modes of F-35, which were not recomputed.
+
+| pp | WS nominal | WS OOD (O1-O3) | Emergency nominal | Emergency OOD | Emergency, OOD window |
+|---|---|---|---|---|---|
+| M2 + M3' minus DecOppPaced (2, 2) | -0.72 [-1.48, +0.03] | -1.16 [-1.60, -0.71] | +18.62 [+16.65, +20.60] | +15.08 [+14.05, +16.11] | +10.38 [+8.80, +11.95] |
+| M2 + M3' minus M2 | +4.20 [+3.69, +4.72] | +3.99 [+3.66, +4.32] | +1.15 [+0.09, +2.25] | +1.34 [+0.77, +1.92] | +2.35 [+1.46, +3.24] |
+
+Nominal means (WS / Emergency success): DecOppPaced 0.509 / 0.301, M2 + M3' 0.502 / 0.487, M2 0.460 / 0.475.
+
+Reading: the class priority of M2 costs WS against DecOppPaced; M3' recovers most of that loss while keeping (and slightly raising) the Emergency success of M2. **The claim "M2 + M3' has the highest WS of the implementable methods" is not supported** and must not be made; the supported claim is the trade-off: nearly the WS of the class-blind heuristic with much higher Emergency success, and a gain over M2 on both metrics.
+
+Limitations: validation seeds are not fresh: M2's (2, 3, 2) was selected on them (F-30) and M3' training was monitored on 20 of them (no selection, A-80). DecOppPaced was not part of the Phase 1 ladder, so there is no paired comparison with it on 9000-9099.
+
+## F-35 | 2026-12-15 | S-R2 (validation seeds 2000-2099, not a test result): the hybrid trigger hardly detects the OOD windows (call precision 31.2% against 30% by chance, window recall 28.9%); only the ensemble uncertainty carries a weak signal
+
+Source: `results/r1_supp_trigger_2026-12-15/` from `scripts/r1_supplement.py trigger` (commit b89d611, clean tree); ground truth and metrics A-87 (spec 20.9), registered before the run. Validation seeds 2000-2099, arm M2 + M3' + M4'-Rule with the frozen thresholds, 3 checkpoints, 12 000 slots. CI: bootstrap over seeds.
+
+| Group | Calls | Call precision | Chance (prevalence) | Window recall | Call rate per slot |
+|---|---|---|---|---|---|
+| O1 surge | 319 | 33.2% [27.1, 39.5] | 30% | 35.3% [28.3, 42.7] | 10.6% |
+| O2 CPU drop | 235 | 31.5% [24.9, 38.2] | 30% | 24.7% [18.0, 31.3] | 7.8% |
+| O3 load concentration | 280 | 28.6% [22.6, 34.5] | 30% | 26.7% [20.3, 33.3] | 9.3% |
+| **O1-O3 pooled** | 834 | **31.2% [26.9, 35.4]** | 30% | **28.9% [23.6, 34.3]** | 9.3% |
+| All modes incl. nominal | 1 042 | 25.0% [21.4, 28.4] | 22.5% | 28.9% | 8.7% |
+
+1. The pooled OOD precision is not distinguishable from random firing (the interval contains 30%) and is far from the 85% target of `slide/research.pdf`. Allowing one slot of delay gives 38.6% [34.3, 42.9] (the chance level is then higher too, up to 40%). On nominal episodes the trigger still fires in 6.9% of slots.
+2. Covered recall: in 58.2% of the windows a directive is in force in at least one slot, in half of these cases only because of a call made before the window.
+3. Components without cool-down, O1-O3, slot level (precision / recall / AUROC): u (ensemble uncertainty) 52.2% / 12.3% / 0.65; v 27.1% / 7.3% / 0.49; k 27.3% / 18.2% / 0.48. Only u is above chance, most clearly in O1 (AUROC 0.71); v and k carry no information about the window here and make up most of the firings.
+4. The call rate is above the 5-8% target of the slides in O1 and O3 and pooled over OOD.
+
+Reading: M4' is called at moments that are almost unrelated to the OOD windows. This is one possible reason for its small effect (F-32, F-33), next to the weak leverage of gamma (P-065); the data do not separate the two. No threshold was changed. Dropping v and k, or any other redesign, would be a new direction with its own registration and fresh seeds.
+
+Limitations: thresholds are the 0.95 quantiles of nominal runs on these same seeds. The ground truth marks the slots the environment modifies; a call outside the window can still follow real Emergency misses, so "false" here means "not caused by the OOD scenario", not "useless".
+
+## F-36 | 2026-12-15 | S-R3 (validation seeds 2000-2099): the fast loop takes 0.99 ms per slot (median; p99 1.22 ms, max 1.96 ms) for all 8 sensors on a laptop CPU, below the 5 ms target
+
+Source: `results/r1_supp_latency_2026-12-15/` from `scripts/r1_supplement.py latency` (commit b89d611, clean tree); definitions A-88 (spec 20.9). 12 000 samples (4 modes x 3 checkpoints x 100 episodes x 10 slots) after 20 untimed warm-up episodes per (mode, checkpoint); `env.step` excluded.
+
+| ms per slot, all 8 sensors in sequence | Median | p90 | p99 | Max |
+|---|---|---|---|---|
+| Fast loop (M2 + M3' + hard shield) | 0.99 | 1.07 | 1.22 | 1.96 |
+| Ensemble uncertainty u_t | 0.33 | 0.39 | 0.44 | 0.70 |
+| Both | 1.32 | 1.43 | 1.61 | 2.33 |
+
+CPU: 13th Gen Intel Core i9-13900H (20 logical CPUs), pinned to logical CPU 4, governor `powersave`, 1 torch thread, niceness 0, load average 1.1 at the start, Linux 6.12; Python and torch versions in `manifest.json`. No sample exceeded 5 ms.
+
+Limitations: a Python implementation on a laptop CPU, not UAV or sensor hardware; trigger, arbiter and communication are not included; the environment slot is 1 s (Lin et al.), so this shows real-time feasibility and not a change of any other result.
