@@ -382,7 +382,7 @@ class LocalQwenClient:
     import happens in __init__. complete(prompt) -> (text, latency_s); any failure returns ("", latency) and is logged,
     so the runtime falls back to the rule. `log` keeps one record per call (A-79)."""
 
-    def __init__(self, model_name: str = LOCAL_MODELS[0], max_new_tokens: int = MAX_NEW_TOKENS):
+    def __init__(self, model_name: str = LOCAL_MODELS[0], max_new_tokens: int = MAX_NEW_TOKENS, sync=None):
         if model_name not in LOCAL_MODELS:
             raise ValueError(f"model must be one of {LOCAL_MODELS}")
         import time
@@ -391,6 +391,7 @@ class LocalQwenClient:
 
         self._time = time
         self.model_name, self.max_new_tokens, self.log = model_name, int(max_new_tokens), []
+        self.sync = sync  # optional callable (torch.cuda.synchronize): called before the clock starts and after generate
         q = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type="nf4", bnb_4bit_compute_dtype=torch.float16)
         self.tok = AutoTokenizer.from_pretrained(model_name)
         self.model = AutoModelForCausalLM.from_pretrained(model_name, quantization_config=q, device_map="auto")
@@ -398,6 +399,8 @@ class LocalQwenClient:
 
     @torch.no_grad()
     def complete(self, prompt: str):
+        sync = getattr(self, "sync", None) or (lambda: None)
+        sync()
         t0 = self._time.perf_counter()
         try:
             msgs = [{"role": "user", "content": prompt}]
@@ -406,6 +409,7 @@ class LocalQwenClient:
             out = self.model.generate(ids, max_new_tokens=self.max_new_tokens, do_sample=False,
                                       repetition_penalty=1.0, temperature=None, top_p=None, top_k=None,
                                       pad_token_id=self.tok.eos_token_id)
+            sync()
             text = self.tok.decode(out[0, ids.shape[1]:], skip_special_tokens=True)
             err, n_in, n_out = None, int(ids.shape[1]), int(out.shape[1] - ids.shape[1])
         except Exception as e:  # noqa: BLE001  (OOM, CUDA error, template error): reported, runtime falls back

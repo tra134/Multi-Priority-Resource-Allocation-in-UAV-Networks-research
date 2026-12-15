@@ -189,8 +189,22 @@ def window_diffs(df) -> dict:
     return res
 
 
+def trigger_stats(df, records) -> dict:
+    """X2 trigger rate (X2 rows only). answered_in_time = calls whose cause is neither discard_late nor error (an answer
+    arrived within 2 slots, valid or not); fraction_ok = calls with cause ok. Both are divided by n_triggers (a trigger
+    that made no call, e.g. a refused call, counts as not answered). None when there is no trigger."""
+    x = df[df["arm"] == X2]
+    n_trig = int(x["n_triggers"].sum())
+    causes = [r["cause"] for r in records]
+    in_time = sum(c in ("ok", "invalid_json") for c in causes)
+    return {"n_episodes": len(x), "n_triggers": n_trig,
+            "n_triggers_per_episode": n_trig / len(x) if len(x) else None, "n_calls": int(x["n_calls"].sum()),
+            "answered_in_time": in_time, "fraction_answered_in_time": in_time / n_trig if n_trig else None,
+            "fraction_ok": causes.count("ok") / n_trig if n_trig else None, "n_fallbacks": int(x["n_fallbacks"].sum())}
+
+
 def summarise(df, records) -> dict:
-    out = {"label": LABEL, "A_id": A_ID, "calls_all": call_stats(records),
+    out = {"label": LABEL, "A_id": A_ID, "calls_all": call_stats(records), "x2_triggers": trigger_stats(df, records),
            "calls_by_mode": {m: call_stats([r for r in records if r.get("mode") == m]) for m in sorted(df["mode"].unique())},
            "window_diffs": window_diffs(df), "arms": {}}
     for (arm, mode), g in df.groupby(["arm", "mode"]):
@@ -205,7 +219,7 @@ def summarise(df, records) -> dict:
 
 
 # ------------------------------------------------------------------------------------------------ run
-def _x2_rows(mode, seeds, ck, client, cfg_index, thresholds, root, sink):
+def _x2_rows(mode, seeds, ck, client, cfg_index, thresholds, root, sink, ttl_hint=None):
     """X2: arm 6's learner, trigger and rule, with the LocalLLM arbiter in place of the rule arbiter."""
     import e2_tune as e2
     import f3_test as f3
@@ -218,7 +232,7 @@ def _x2_rows(mode, seeds, ck, client, cfg_index, thresholds, root, sink):
     trig = m4.trigger_from_thresholds(thresholds, ck)
     rule = r.rule_from_config(cfg_index)
     ctx = {"mode": mode, "checkpoint": ck, "seed": None}
-    arb = _arbiter_class()(client, rule, ctx=ctx, sink=sink)
+    arb = _arbiter_class()(client, rule, ctx=ctx, ttl_hint=ttl_hint, sink=sink)
     orig = env.reset
 
     def reset(*a, **k):
@@ -251,7 +265,8 @@ def _git(args):
 
 
 def run_slice(out_dir, seeds, modes=MODES, client=None, client_kind="real_local", checkpoints=M3_RUNS,
-              thresholds=THRESHOLDS, selection=SELECTION, frozen=FROZEN, root=None, model_info=None) -> dict:
+              thresholds=THRESHOLDS, selection=SELECTION, frozen=FROZEN, root=None, model_info=None, ttl_hint=None,
+              manifest_extra=None, assumption_ids=None) -> dict:
     import pandas as pd
     import r1_test as rt
 
@@ -269,12 +284,13 @@ def run_slice(out_dir, seeds, modes=MODES, client=None, client_kind="real_local"
     manifest = {"label": LABEL, "A_id": A_ID, "llm_client": client_kind, "git_commit": _git(["rev-parse", "HEAD"]).strip(),
                 "git_status_porcelain": _git(["status", "--porcelain"]).splitlines(), "seeds": seeds, "modes": modes,
                 "arms": [ARM5, ARM6, X1, X2], "checkpoints": list(checkpoints), "config_index": idx,
-                "gamma_r_ttl": list(CONFIG9), "timeout_slots": 2, "decoding": "greedy, temperature 0",
+                "ttl_hint": CONFIG9[2] if ttl_hint is None else int(ttl_hint),
+                "assumption_ids": list(assumption_ids or [A_ID]), "gamma_r_ttl": list(CONFIG9), "timeout_slots": 2, "decoding": "greedy, temperature 0",
                 "max_new_tokens": 64, "thresholds_sha256": _sha(thresholds), "selection_sha256": _sha(selection),
                 "frozen_record": str(frozen), "script_sha256": _sha(Path(__file__).resolve()),
                 "versions": {"python": sys.version.split()[0], "torch": torch.__version__, "numpy": np.__version__},
                 "model": model_info or {"name": "mock"}, "timestamp": datetime.now(UTC).isoformat(),
-                "completed": False}
+                "completed": False, **(manifest_extra or {})}
     out_dir.mkdir(parents=True)
     (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2))
     calls = open(out_dir / "calls.jsonl", "a")  # noqa: SIM115 (kept open for streaming, closed in finally)
@@ -291,7 +307,7 @@ def run_slice(out_dir, seeds, modes=MODES, client=None, client_kind="real_local"
                     for r in rt._residual_rows(arm, mode, seeds, ck, thresholds, idx, root):
                         rows.append({**{c: r.get(c, 0 if c.startswith("n_") else float("nan")) for c in COLUMNS},
                                      "arm": arm, "mode": mode, "checkpoint": ck, "seed": int(r["seed"])})
-                xr, recs = _x2_rows(mode, seeds, ck, client, idx, thresholds, root, sink)
+                xr, recs = _x2_rows(mode, seeds, ck, client, idx, thresholds, root, sink, ttl_hint)
                 records += recs
                 rows += [{**{c: r.get(c, 0 if c.startswith("n_") else float("nan")) for c in COLUMNS},
                           "arm": X2, "mode": mode, "checkpoint": ck, "seed": int(r["seed"])} for r in xr]
