@@ -88,7 +88,8 @@ def load_gguf_client(path, n_gpu_layers=-1):
     got = _sha(path)
     if got != GGUF_SHA256:
         raise ValueError(f"GGUF sha256 mismatch: {got} != {GGUF_SHA256}")
-    import llama_cpp
+    import torch  # noqa: F401 (P-068: torch must load its own NCCL before a CUDA llama_cpp pulls in the system one)
+    import llama_cpp  # isort: skip
 
     if not bool(llama_cpp.llama_supports_gpu_offload()):
         raise RuntimeError("llama-cpp-python has no GPU offload (not built with CUDA); refusing a CPU fallback")
