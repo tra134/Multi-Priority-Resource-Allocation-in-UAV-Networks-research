@@ -1392,3 +1392,5 @@ Timing step: short throwaway trainings on these cores with 6 processes side by s
 | A-102 | Seeds | Test 9200-9299 (once), dry run 9300-9319. |
 | A-103 | Hypotheses | H-S1 to H-S4 in fixed order, safety gate per N, consequences as above. |
 | A-104 | Execution | Cores 12-19, turbo off, guard of 20.11; number of parallel trainings set after the timing step. No effect on results. |
+
+**Amendment of A-104 (HUMAN, 2026-12-16, before the opening of 9200-9299).** Training used all cores and ran the twelve trainings side by side instead of six at a time on cores 12-19, and mains power was not required after the start. Guard (pause at 75 C) and turbo setting unchanged. Placement does not change results: one 64-episode case was bit-identical on performance and efficiency cores. The dry run and the test run may start on battery, as in the amendment of A-98; they stay on cores 12-19 with 2 workers. Arms, seeds, hypotheses, thresholds and consequences are unchanged.
