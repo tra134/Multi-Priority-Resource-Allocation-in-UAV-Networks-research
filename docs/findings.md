@@ -808,3 +808,50 @@ Descriptive (30 differences, no threshold, no multiplicity correction), M3'-U mi
 Note (2026-12-16): the registered safety gate names "energy-cap, battery and reserved-subcarrier violations", but there is no separate battery counter. `violations` is the sum of the cap, reserved-subcarrier and gamma counters (`residual_m2.py`, `run_m4v2_episodes`). The battery is covered through the cap, min(E, 6E/R), which is never above the remaining energy E, for the estimated energy after the shield. These constraints are enforced by construction, so the zeros check the implementation. The verdict does not change.
 
 Limits: no improvement over M3' is shown for Emergency success inside the OOD windows. The shield never acted, so it is a safeguard and not a source of the gain. One scenario size (8 sensors, 2 UAVs), our environment and three training seeds; CIs do not cover training variation. Execution: 2 workers, turbo clock off, on battery (amendment of A-98 made before the opening), at most 53 C.
+
+## F-42 | 2026-12-16 | Single run on unused seeds 9200-9299 at N = 16 and 24 (spec 20.12): H-S1 to H-S4 pass; at N = 24 M3'-U is not better than the bounded M3'
+
+Source: `results/r1s_test_2026-12-16/` (one run, completed, not voided, commit b04044c, tag `r1s-frozen`, no LLM; 72 jobs, 7200 rows, one csv per job), `results/r1s_analysis_2026-12-16/report.json`. Arms, hypotheses, thresholds and consequences registered before the training; no tuning on these seeds. 100 episodes per mode, 3 training seeds per learned arm and size. Differences in pp, paired by seed, percentile bootstrap 95% CI. An independent script written after the run without reading the analysis code (`results/r1s_recompute_2026-12-16/`) gives the same 230 means, the same 16 nominal differences and the same verdicts; the pooled OOD differences were only spot-checked.
+
+| Hypothesis (nominal) | WS difference | Emergency difference | Verdict |
+|---|---|---|---|
+| H-S1: N = 16, M3'-U minus M2 (WS >= +2.5, CI low > 0; Emergency mean >= -1.0) | +4.28 [+3.74, +4.81] | +4.47 [+3.42, +5.52] | passes |
+| H-S2: N = 24, M3'-U minus M2 (same rule) | +3.32 [+2.76, +3.89] | +4.10 [+3.04, +5.17] | passes |
+| H-S3: N = 16, M3'-U minus DecOppPaced (both CI lows > 0) | +2.06 [+1.44, +2.69] | +29.66 [+28.06, +31.31] | passes |
+| H-S4: N = 24, M3'-U minus DecOppPaced (same rule) | +2.14 [+1.56, +2.73] | +31.79 [+30.55, +33.06] | passes |
+
+Safety gate: zero violations in arms 2 and 3, all modes, both sizes. The shield changed 0 of 192 000 (N = 16) and 0 of 288 000 (N = 24) actions of each arm. The reserved-subcarrier counter is always 0 without a slow loop, and `n_above_cap` is 0 by construction with the shield on, so these two zeros carry no information.
+
+Nominal means:
+
+| N | Arm | WS | Emergency | Important | Normal |
+|---|---|---|---|---|---|
+| 16 | M2 | 0.509 | 0.617 | 0.637 | 0.224 |
+| 16 | M2 + M3' | 0.534 | 0.643 | 0.644 | 0.270 |
+| 16 | M2 + M3'-U | 0.552 | 0.662 | 0.653 | 0.299 |
+| 16 | DecOppPaced | 0.531 | 0.365 | 0.578 | 0.671 |
+| 16 | Lyapunov V=0.01 | 0.513 | 0.464 | 0.605 | 0.460 |
+| 24 | M2 | 0.505 | 0.642 | 0.624 | 0.200 |
+| 24 | M2 + M3' | 0.537 | 0.692 | 0.637 | 0.233 |
+| 24 | M2 + M3'-U | 0.538 | 0.683 | 0.629 | 0.257 |
+| 24 | DecOppPaced | 0.517 | 0.365 | 0.574 | 0.630 |
+| 24 | Lyapunov V=0.01 | 0.488 | 0.452 | 0.578 | 0.424 |
+
+Descriptive (40 differences, no threshold, no multiplicity correction), M3'-U minus the other arm:
+
+| N | Other arm | nominal WS | nominal Emergency | pooled OOD WS | pooled OOD Emergency | OOD-window Emergency |
+|---|---|---|---|---|---|---|
+| 16 | M2 | +4.28 | +4.47 | +5.27 [+4.90, +5.62] | +6.22 [+5.56, +6.88] | +7.37 [+5.98, +8.75] |
+| 16 | M2 + M3' | +1.79 [+1.40, +2.17] | +1.84 [+1.04, +2.61] | +2.39 [+2.12, +2.66] | +2.67 [+2.19, +3.14] | +2.91 [+2.13, +3.67] |
+| 16 | DecOppPaced | +2.06 | +29.66 | +0.97 [+0.61, +1.34] | +25.33 [+24.47, +26.19] | +23.47 [+22.16, +24.82] |
+| 16 | Lyapunov | +3.84 [+3.18, +4.47] | +19.74 [+18.40, +21.08] | +4.28 [+3.89, +4.67] | +18.48 [+17.75, +19.23] | +15.17 [+13.88, +16.47] |
+| 24 | M2 | +3.32 | +4.10 | +4.11 [+3.73, +4.48] | +4.84 [+4.18, +5.48] | +6.28 [+5.08, +7.42] |
+| 24 | M2 + M3' | **+0.12 [-0.26, +0.51]** | **-0.87 [-1.63, -0.10]** | +0.61 [+0.36, +0.86] | **-0.10 [-0.57, +0.38]** | +1.08 [+0.30, +1.87] |
+| 24 | DecOppPaced | +2.14 | +31.79 | +0.75 [+0.38, +1.11] | +26.45 [+25.66, +27.26] | +25.56 [+24.29, +26.86] |
+| 24 | Lyapunov | +5.01 [+4.33, +5.70] | +23.13 [+21.92, +24.36] | +4.68 [+4.29, +5.06] | +20.57 [+19.90, +21.27] | +17.19 [+16.12, +18.30] |
+
+- Registered consequence: the paper may say that the gain over M2 holds at 8, 16 and 24 sensors under this scaling rule (`uav_compute_hz` proportional to N, carriers unchanged). The main method does not change.
+- **Unfavourable, must be disclosed.** (1) At N = 24 no nominal WS gain of M3'-U over the bounded M3' is shown, and its Emergency success is lower; the advantage of removing the bound (F-41, N = 8) holds at 16 and not at 24. The cause was not tested. (2) The WS gain over M2 is smaller at larger N: +6.57 (N = 8, other seeds), +4.28, +3.32. (3) Against DecOppPaced Normal tasks succeed far less often (-37.2 pp at N = 16, -37.4 pp at N = 24); the WS gain comes from Emergency and Important tasks. (4) In O1 alone the WS is not higher than that of DecOppPaced: +0.01 [-0.61, +0.61] at N = 16 and -0.67 [-1.30, -0.05] at N = 24.
+- Per training seed 0/1/2, nominal WS minus M2: N = 16 +3.98, +4.32, +4.54; N = 24 +4.45, +2.29, +3.23. One of the three N = 24 checkpoints alone is below +2.5; the registered rule uses the mean.
+
+Limits: three training seeds, and the CIs do not cover training variation. The rules were chosen at N = 8 and not tuned at 16 and 24. One scaling rule, one environment, one training budget (50 000 episodes). No learned baseline and no upper bound was run at these sizes. Execution: 2 workers, cores 12-19, turbo off, at most 53 C, 0 pauses.
