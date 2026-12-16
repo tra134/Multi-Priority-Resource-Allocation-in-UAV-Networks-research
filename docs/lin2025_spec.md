@@ -1232,7 +1232,7 @@ G-E4 (E-24, E-30): in every slot of every run, for every sensor, the estimated e
 
 **S-G4 (ablation of M3', seeds 2000-2099 only).** Variants of A-93. *Trained* (three seeds each, configuration of M3'): (a) unbounded residual with the shield; (b) unbounded residual without the shield. A bounded variant without the shield is not trained, because in practice it equals M3': the largest allowance factor of M3' without a directive is 3 x 1.5 = 4.5, below alpha_S = 6, and the shield changed 0 of 8 000 sensor actions for each of the three stored checkpoints (seeds 1000-1099, default directive; the count for seed 0 was repeated independently, also with exploration noise and with residuals at their bounds: 0). One edge case remains possible by reasoning and was not observed: in the last slots the local-computing test allows `e_loc > E`, and the shield then turns the action into a skip; the task fails either way (A-72). So M3' minus (a) measures the bound, and (a) minus (b) measures the shield when the bound is absent; the shield as such explains none of the gain of M3'. *Not trained:* (c) `fix_m`, `fix_k`, `fix_b`, `only_m`, `only_k`, `only_b` mask components of the stored M3' checkpoints at evaluation. Reported: M2 + M3' minus variant and variant minus M2, WS and Emergency success, nominal and pooled OOD; sensor actions over the energy cap for (b), and actions changed by the shield for (a), counted in evaluation only. *Registered reading:* a part "contributes" to nominal WS if M2 + M3' minus the variant is >= +1.0 pp with CI lower bound > 0; otherwise "no contribution shown". Limits: (c) shows what the trained policy relies on, not what training without that component would reach, and the effects need not add up. The reference is +4.20 pp on these seeds (F-34), not the +4.58 pp of the test seeds.
 
-**S-G5 (N = 16 and 24): NOT APPROVED YET.** Proposal: retrain M3' at each N (3 seeds x 50 000 episodes x 2 sizes = 6 runs) and compare with M2(2, 3, 2), DecOppPaced and UB-H-prio on 2000-2099, nominal, with the scaling of F1 (A-94). Reading: the sign and CI of M2 + M3' minus M2 at each N; no threshold.
+**S-G5 (N = 16 and 24): replaced by 20.12 (2026-12-16); the proposal below was never run.** Proposal: retrain M3' at each N (3 seeds x 50 000 episodes x 2 sizes = 6 runs) and compare with M2(2, 3, 2), DecOppPaced and UB-H-prio on 2000-2099, nominal, with the scaling of F1 (A-94). Reading: the sign and CI of M2 + M3' minus M2 at each N; no threshold.
 
 **Cost.** Laptop, one thread and about 0.9 GB per process, at most 6 in parallel, niced. Nine runs at N = 8: two batches, about 1.5 hours (extrapolated from 43 minutes for three parallel runs). S-G5: about 1.6 hours if its six runs go in parallel (extrapolated from 200-episode timings).
 
@@ -1296,3 +1296,99 @@ All rows are reported whatever the outcome. MAPPO-GRU has not been evaluated on 
 | A-96 | Seeds of the confirmation | 9100-9199, opened once; 10000-10099 refused because they are training episodes. |
 | A-97 | Hypotheses and thresholds | H-U1 to H-U3 in fixed order, safety gate, consequences as above. |
 | A-98 | Execution lock | Cores 12-19, 4 workers of one thread, pause at 75 C, resume at 65 C. No effect on results. |
+
+### 20.12 S-G5: M3'-U at N = 16 and N = 24 (registered 2026-12-16, approved by the HUMAN before any training)
+
+**Approved (HUMAN, 2026-12-16):** this text, its commit, the code with tests and an independent review, and a timing measurement of about 5 minutes. **Not approved yet:** the twelve trainings (after the timing report) and the opening of 9200-9299. It replaces the S-G5 proposal of 20.10, which was written for the bounded M3'. Precondition (HUMAN): the main experiment at N = 8 (20.11) is finished first; it is (F-41).
+
+**Question.** Does the gain of M2 + M3'-U over M2, and over the class-blind rule, hold at 16 and 24 sensors when the learned part is retrained at that size?
+
+**1. Environment (A-99)**
+env-v3.3 with two overrides, as in F1 (19.2): `n_sensors = N`, `uav_compute_hz = 3037877644.5754967 N / 8` (6075755289.150993 at N = 16; 9113632933.72649 at N = 24), so the expected load stays rho = 1.6. Unchanged: energy budget per sensor, K = 2 UAVs, M = 4 subcarriers each, H = 10, classes, weights, deadlines, windows O1-O3. Carriers do not grow with N: 1, 2 and 3 sensors per carrier on average if all offload, so interference grows. The result is about this scaling rule only.
+
+**2. Arms (A-100): five, at each N**
+| # | Arm | Training at this N |
+|---|---|---|
+| 1 | M2 = `DecOppPacedPrio(2, 3, 2)` | none |
+| 2 | M2 + M3' (bounded) | 3 seeds |
+| 3 | **M2 + M3'-U** (main) | 3 seeds |
+| 4 | DecOppPaced(2, 2) | none |
+| 5 | Lyapunov, V = 0.01 | none |
+
+Not included: MAPPO-GRU, PD-ES-MAPPO-GRU, UB-H-prio, slow loop, language model. Consequence: no statement about learned baselines without the rule, or about the distance to the upper bound, at N = 16 or 24.
+All rule parameters were chosen at N = 8 and are kept. The rules are therefore not tuned at the new sizes; this is stated with the results.
+
+**Scale check of the three rules (2026-12-16, non-learning, nominal, 2000-2099; `results/s_g5_draft_2026-12-16/baseline_scaling_check.csv`).** No parameter is tied to N = 8 or to a fixed compute rate: the processing time is read from `uav_compute_hz`, the UAV load term is arrivals / N, and the Lyapunov queue is divided by the energy budget of one sensor, so V has no unit. Computing demand per UAV and slot is 0.0258, 0.0258 and 0.0259 s at N = 8, 16, 24. M2 and DecOppPaced reproduce the stored F-27 rows with difference 0 at all three sizes.
+
+| Share of sensor-slots offloaded | N = 8 | N = 16 | N = 24 |
+|---|---|---|---|
+| M2 | 0.483 | 0.482 | 0.478 |
+| DecOppPaced | 0.620 | 0.604 | 0.600 |
+| Lyapunov | 0.571 | 0.543 | 0.528 |
+
+This shows that the parameters are not mis-scaled. It does not show that they are the best ones at N = 16 or 24. Two effects are real properties of the environment, not errors: one task is processed faster (mean 6.4, 3.2, 2.2 ms), and interference, which no rule models, grows. No success value of the Lyapunov rule was computed.
+
+**3. Network and training budget (A-101)**
+| | N = 8 (done) | N = 16 | N = 24 |
+|---|---|---|---|
+| Actor input (local observation) | 23 | 23 | 23 |
+| Actor: Linear 128, GRU 128, Linear 3 | 102 534 parameters | same | same |
+| Number of actors (one per sensor, no sharing) | 8 | 16 | 24 |
+| Critic input, 9N + 14 | 86 | 158 | 230 |
+| Critic: Linear 64, GRU 32, Linear 1 | 15 009 | 19 617 | 24 225 |
+| Value heads (same form as the critic) | 5 | 5 | 5 |
+| All trained parameters | 910 326 | 1 758 246 | 2 606 166 |
+| Episodes per run | 50 000 | 50 000 | 50 000 |
+| Slots per run (H = 10) | 500 000 | 500 000 | 500 000 |
+| Sensor decisions per run | 4.0 M | 8.0 M | 12.0 M |
+| Decisions per actor | 500 000 | 500 000 | 500 000 |
+
+Only the width of the first critic layer and the number of actors change. Hidden sizes, learning rates, PPO constants, rollout (32 episodes, 10 epochs), initial std, dual constants and the final-checkpoint rule are those of N = 8. N = 8 checkpoints are not reused. Training seeds 0, 1, 2.
+Known risk: the critic is trained on the mean reward of all sensors, so the share of one sensor in it falls from 1/8 to 1/16 and 1/24. With the same number of episodes learning can be weaker at larger N. No extra episodes are added after seeing results. A weaker result is reported as "with this budget".
+
+**4. Seeds (A-102)**
+Training resets 10000 + 1 000 000 seed + episode, nominal only. Monitoring in training and equality checks of code: 2000-2099. Dry run: **9300-9319**, used for nothing else. Test: **9200-9299**, opened once, the same seeds at both sizes; the code refuses them in every other command. A scan of all stored result files (507 csv, 994 json) finds no use of 9200-9299 or 9300-9319 as a seed. The dry run prints and reports technical facts only (completeness, finite values, counters, time, temperature), no success value, and nothing is tuned on it. Known before: M2 and DecOppPaced at both sizes on 1000-1099 and 2000-2099 (F-27; WS at N = 16: 0.510 and 0.532, at N = 24: 0.524 and 0.536). No learned method and no Lyapunov rule has been run at these sizes, apart from a 200-episode timing run of the bounded version whose success values were not reported.
+
+**5. Hypotheses (A-103), nominal mode, 100 episodes**
+Tested in this fixed order; one is claimed only if all before it pass.
+1. **H-S1 (N = 16), M3'-U against M2:** WS mean difference >= +2.5 pp and the lower bound of its 95% CI > 0, and Emergency mean difference >= -1.0 pp (mean only, as 20.11).
+2. **H-S2 (N = 24), M3'-U against M2:** same rule.
+3. **H-S3 (N = 16), M3'-U against DecOppPaced:** the lower bound of the 95% CI of the paired difference is > 0 for nominal WS **and** for nominal Emergency. Both are needed; there is no minimum size.
+4. **H-S4 (N = 24), M3'-U against DecOppPaced:** same rule as H-S3.
+
+**Safety gate (mandatory, as 20.11).** Zero violations in every slot, mode and checkpoint of **both** M3' (arm 2) and M3'-U (arm 3): energy (the estimated-energy cap after the shield, counters `violations` and `cap_violations`) and reserved subcarriers. Judged separately at each N. If it fails at a size, the arm is reported as unsafe and the hypotheses of that size count as not passed. There is no separate battery counter; the energy cap covers it (P-077).
+
+**Shield (reported, as 20.11).** For arms 2 and 3: number of actions, actions changed by the shield and actions above the cap, per N, mode and checkpoint. At N = 8 the number changed was 0. A count above 0 is reported and is not by itself a failure.
+
+*Consequences fixed now.* H-S1 and H-S2 pass: the paper may say that the gain over M2 holds at 8, 16 and 24 sensors under this scaling rule. Only H-S1 passes: the claim stops at 16. Any hypothesis after the first failed one is descriptive. H-S1 fails: the claim stays at N = 8 and the negative result is reported. The main method of the paper does not change in any case. No second run, no new threshold, no tuning after the opening.
+
+*Descriptive:* at each N, arm 3 minus each other arm in nominal WS, nominal Emergency, pooled O1-O3 WS and Emergency, and window Emergency (2 x 4 x 5 = 40 differences); results per checkpoint; success of Important and Normal tasks, which was not recorded in 20.11.
+*Statistics:* as 20.11 (mean over three checkpoints per episode, paired by seed, percentile bootstrap, 10 000 resamples, RNG seed 0; whole-seed intervals beside the pooled ones). Training variation is not covered (n = 3). A failed or diverged run is reported and not replaced.
+
+**6. Execution (A-104)**
+Cores 12-19 (8 efficiency cores), one thread per process, niced, turbo clock off, guard of 20.11 (pause at 75 C, resume at 65 C, stop below 300 MB RAM). Training: 6 processes in parallel, about 0.9 GB each (5.4 GB). Evaluation: 2 processes. The dry run must stay at or below 85 C before the freeze; it is shorter than the test run (20 episodes against 100), so the guard also runs during the test. In training the guard is the limit; the maximum is reported. Mains power for training.
+Training can be paused and resumed from checkpoints (every 500 episodes). Whether a resumed run equals an unbroken one exactly must be tested before the runs.
+
+**7. Time (estimates, nothing was run for them)**
+Basis: (a) 200-episode timings of 2026-12-15 on unrestricted cores, extrapolated to one run of 50 000 episodes alone: 54 min (N = 16), 74 min (N = 24); evaluation of 20 episodes 0.55-0.57 s and 0.72-0.87 s against 0.33-0.43 s at N = 8. (b) The run of 20.11 on the efficiency cores with turbo off: 8.0 s per learned job of 100 episodes. Efficiency cores without turbo are slower by an assumed factor of 2.8 (clock ratio 5.4 / 1.9 GHz) to 4.8 (evaluation times of (a) against (b); not the same code). Six processes side by side: factor 1.0 to 1.3. Training speed on these cores was never measured; this is the weakest part.
+
+| | N = 16 | N = 24 | Both |
+|---|---|---|---|
+| Training, 6 runs in parallel | 2.5 to 5.6 h (middle 3.9 h) | 3.5 to 7.7 h (middle 5.4 h) | 6.0 to 13.3 h (middle 9.3 h) |
+| Dry run on 9300-9319 | 1 to 2 min | 1 to 2 min | 2 to 4 min |
+| Single test run on 9200-9299 | 3 to 5 min | 4 to 7 min | 7 to 12 min |
+
+Middle = factor 3.8 and 1.15. With 3 processes in parallel the training time is about 1.7 to 2 times as long.
+Timing step: short throwaway trainings on these cores with 6 processes side by side at each size, timing, temperature and number of guard pauses only, no success value read. If the guard pauses often, the same with 4 processes; the setting with the higher throughput is proposed. Then a corrected schedule is reported before the long runs. If the corrected total is above 14 h, stop and ask.
+
+**8. Order and gates**
+(i) HUMAN approval of this text (given), commit. (ii) Code, tests first: two config files for N = 16 and 24, the test script for variable N, records of per-class success, a resume-equality test, a checker written before results; independent review; M2 and DecOppPaced must reproduce F-27 on 2000-2099 through the new script. (iii) Timing step, report, stop. (iv) HUMAN approves the training; training N = 16, then N = 24. (v) Dry run, freeze, tag `r1s-frozen`. (vi) HUMAN approves the opening. (vii) One run, analysis, recomputation, finding. Reported at (iii), (v) and (vii).
+
+| ID | Item | Value |
+|---|---|---|
+| A-99 | Scaling with N | As A-94 and F1: `uav_compute_hz` proportional to N, budget per sensor, K and M unchanged. |
+| A-100 | Arms | Five; rule parameters of N = 8 kept. |
+| A-101 | Network and budget | Form of N = 8, one actor per sensor, critic input 9N + 14; 50 000 episodes, seeds 0-2, no extension. |
+| A-102 | Seeds | Test 9200-9299 (once), dry run 9300-9319. |
+| A-103 | Hypotheses | H-S1 to H-S4 in fixed order, safety gate per N, consequences as above. |
+| A-104 | Execution | Cores 12-19, turbo off, guard of 20.11; number of parallel trainings set after the timing step. No effect on results. |
