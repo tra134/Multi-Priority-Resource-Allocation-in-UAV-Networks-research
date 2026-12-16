@@ -1023,12 +1023,13 @@ def test_m3_counted_path_gives_the_stored_path_rows(x):
 
 def test_dryrun_real_smoke_two_seeds(x, tmp_path):
     """The real code path of the dry run for the cheap arms on 2000-2001 (no value printed or looked at)."""
+    before = x.MARKER.read_bytes() if x.MARKER.exists() else None  # it exists since the single run of 20.11 (P-079)
     out = tmp_path / "smoke"
     x.dryrun(out, [2000, 2001], workers=2, arms=(M2, PACED, LYAP), modes=("nominal",))
     man = json.loads((out / "manifest.json").read_text())
     assert man["completed"] and man["reproduction_passed"] and man["full_dryrun"] is False
     assert man["reproduction"][M2]["rows"] == 2 and man["reproduction"][LYAP]["rows"] == 2
-    assert not x.MARKER.exists()
+    assert (x.MARKER.read_bytes() if x.MARKER.exists() else None) == before  # a dry run never makes or changes it
 
 
 # ------------------------------------------------------------------------------------------------ run_cool.sh
