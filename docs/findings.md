@@ -805,4 +805,6 @@ Descriptive (30 differences, no threshold, no multiplicity correction), M3'-U mi
 - The registered statement on recurrent networks may be made (both GRU arms, WS and Emergency).
 - Per training seed, nominal WS: M3'-U 0.524, 0.533, 0.513; M3' 0.498, 0.520, 0.496; M2 0.458.
 
+Note (2026-12-16): the registered safety gate names "energy-cap, battery and reserved-subcarrier violations", but there is no separate battery counter. `violations` is the sum of the cap, reserved-subcarrier and gamma counters (`residual_m2.py`, `run_m4v2_episodes`). The battery is covered through the cap, min(E, 6E/R), which is never above the remaining energy E, for the estimated energy after the shield. These constraints are enforced by construction, so the zeros check the implementation. The verdict does not change.
+
 Limits: no improvement over M3' is shown for Emergency success inside the OOD windows. The shield never acted, so it is a safeguard and not a source of the gain. One scenario size (8 sensors, 2 UAVs), our environment and three training seeds; CIs do not cover training variation. Execution: 2 workers, turbo clock off, on battery (amendment of A-98 made before the opening), at most 53 C.
