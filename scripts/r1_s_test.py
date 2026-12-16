@@ -400,6 +400,8 @@ def _counted_rows(n, arm, mode, seeds, ck):
     if arm == M3:
         lrn.set_active([True, True, True])
     check_learner(lrn, n)
+    if bool(lrn.policy.bounded) != (arm == M3):
+        raise ValueError(f"{arm}: the learner has bounded={lrn.policy.bounded}")
     tap = EnergyTap(env)
     pol = lrn.policy
     pol.n_actions = pol.n_shield_changed = pol.n_above_cap = 0  # counters reset per job
@@ -965,6 +967,8 @@ def _complete(df, train_dir) -> None:
                                          "9200..9299")
                 if sub["ws"].isna().any() or sub["window_n_E"].isna().any() or sub["energy"].isna().any():
                     raise ValueError(f"the run is partial: missing ws, energy or window_n_E in {n}/{arm}/{mode}")
+                if mode == "nominal" and sub["success_E"].isna().any():  # else H-S1 to H-S4 would fail silently
+                    raise ValueError(f"missing success_E in {n}/{arm}/{mode}")
 
 
 def _mean_or_none(s):

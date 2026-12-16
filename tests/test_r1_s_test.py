@@ -1044,6 +1044,32 @@ def test_real_jobs_at_n16_every_arm(x, tiny):
                 assert cnt is None
 
 
+def test_a_learner_with_the_wrong_bound_is_refused(x, tiny, monkeypatch):
+    real, cks = x.ev._build_learner, x.checkpoints(16, tiny)
+    monkeypatch.setattr(x, "check_checkpoint_meta", lambda *a, **k: None)  # the flag check itself, without other guards
+    for arm, name, other in ((M3, "unbounded", M3U), (M3U, "fix_m", M3)):
+        def wrong(_a, _ck, env, name=name, other=other):
+            lrn = real(name, cks[other][0], env)
+            if not hasattr(lrn, "set_active"):
+                lrn.set_active = lambda _v: None
+            return lrn
+        monkeypatch.setattr(x.ev, "_build_learner", wrong)
+        with pytest.raises(ValueError, match="bounded="):
+            x._run_job(16, arm, "nominal", cks[arm][0], [2000], "equality")
+
+
+def test_complete_refuses_a_nominal_episode_without_emergency_success(x, monkeypatch):
+    monkeypatch.setattr(x, "SIZES", (16,))
+    monkeypatch.setattr(x, "ARMS", (M2,))
+    monkeypatch.setattr(x, "_cks", lambda n, arm, t: ("-",))
+    df = pd.concat([pd.DataFrame({"N": 16, "arm": M2, "mode": m, "checkpoint": "-", "seed": x.TEST_SEEDS, "ws": 0.5,
+                                  "window_n_E": 1, "energy": 1.0, "success_E": 0.5}) for m in x.MODES], ignore_index=True)
+    x._complete(df, "unused")
+    df.loc[(df["mode"] == "nominal") & (df["seed"] == x.TEST_SEEDS[3]), "success_E"] = np.nan
+    with pytest.raises(ValueError, match="success_E"):
+        x._complete(df, "unused")
+
+
 def test_parallel_equals_serial_with_n_in_the_children(x, tiny):
     seeds = [2000, 2001]
     jobs = [(16, M2, "nominal", "-"), (24, PACED, "nominal", "-"), (16, LYAP, "O1", "-"),
